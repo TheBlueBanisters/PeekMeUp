@@ -491,8 +491,16 @@ class PeekMeUpApp(QObject):
 
     def open_openai_settings(self) -> None:
         dlg = OpenAIApiDialog(self._config)
+        dlg.preview_changed.connect(self._on_config_preview)
         dlg.config_saved.connect(self._on_config_saved)
+        dlg.rejected.connect(self._on_config_cancelled)
         dlg.exec_()
+
+    def _on_config_preview(self, preview_config: AppConfig) -> None:
+        self._overlay.apply_config(preview_config)
+
+    def _on_config_cancelled(self) -> None:
+        self._overlay.apply_config(self._config)
 
     def _on_config_saved(self, new_config: AppConfig) -> None:
         self._config = new_config

@@ -83,11 +83,10 @@ class _PassiveTextBrowser(QTextBrowser):
             return
         selected = self.textCursor().selectedText()
         if selected:
-            # QTextCursor uses U+2029 (paragraph separator) for newlines
             clean_selected = selected.replace("\u2029", "\n").strip()
             if clean_selected:
                 QGuiApplication.clipboard().setText(clean_selected)
-                QTimer.singleShot(220, self._clear_selection)
+            self._clear_selection()
 
     def _clear_selection(self) -> None:
         cursor = self.textCursor()

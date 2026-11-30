@@ -24,6 +24,8 @@ from ui.taskbar_overlay import compute_three_line_metrics
 class _AppleStepper(QWidget):
     """macOS-style [ − ]  value  [ + ] stepper with 0 = '自动' smart jump."""
 
+    value_changed = pyqtSignal(int)
+
     def __init__(
         self,
         value: int,
@@ -79,6 +81,7 @@ class _AppleStepper(QWidget):
     def _reset_auto(self) -> None:
         self._value = 0
         self._refresh()
+        self.value_changed.emit(self._value)
 
     def _decrement(self) -> None:
         if self._value == 0:
@@ -88,6 +91,7 @@ class _AppleStepper(QWidget):
         else:
             self._value -= 1
         self._refresh()
+        self.value_changed.emit(self._value)
 
     def _increment(self) -> None:
         if self._value == 0:
@@ -95,6 +99,7 @@ class _AppleStepper(QWidget):
         elif self._value < self._max_val:
             self._value += 1
         self._refresh()
+        self.value_changed.emit(self._value)
 
     def _refresh(self) -> None:
         if self._value == 0:
@@ -109,6 +114,7 @@ class OpenAIApiDialog(QDialog):
     """Frameless macOS System-Settings-style general settings dialog (Display + OpenAI API)."""
 
     config_saved = pyqtSignal(object)
+    preview_changed = pyqtSignal(object)  # live preview AppConfig while adjusting steppers
 
     def __init__(self, config: AppConfig, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -392,6 +398,8 @@ class OpenAIApiDialog(QDialog):
             scale=scale,
             parent=disp_group,
         )
+        self._font_stepper.value_changed.connect(self._emit_live_preview)
+        self._line_stepper.value_changed.connect(self._emit_live_preview)
 
         disp_layout.addWidget(_make_row(disp_group, "字体大小", self._font_stepper))
         disp_layout.addWidget(_divider(disp_group))
@@ -462,6 +470,14 @@ class OpenAIApiDialog(QDialog):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         self._drag_offset = None
         super().mouseReleaseEvent(event)
+
+    def _emit_live_preview(self, _val: int) -> None:
+        preview = replace(
+            self._config,
+            font_size=self._font_stepper.value(),
+            line_height_px=self._line_stepper.value(),
+        )
+        self.preview_changed.emit(preview)
 
     def _toggle_key_visibility(self, checked: bool) -> None:
         self._api_key.setEchoMode(QLineEdit.Normal if checked else QLineEdit.Password)
