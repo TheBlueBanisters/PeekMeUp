@@ -48,8 +48,18 @@ def _clean_plain_text(text: str) -> str:
     return "\n".join(merged).strip()
 
 
-def _no_window_flags() -> int:
-    return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+def _hidden_subprocess_kwargs() -> dict:
+    """Ensure child CLI processes never flash a black console window on Windows."""
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    }
+    if hasattr(subprocess, "STARTUPINFO"):
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0  # SW_HIDE
+        kwargs["startupinfo"] = si
+    return kwargs
 
 
 def find_agy_executable() -> Optional[str]:
@@ -93,7 +103,7 @@ def find_codex_executable() -> Optional[str]:
             capture_output=True,
             text=True,
             timeout=5,
-            creationflags=_no_window_flags(),
+            **_hidden_subprocess_kwargs(),
         )
         loc = (proc.stdout or "").strip()
         if loc:
@@ -187,7 +197,7 @@ class AgyCliSolver(BaseSolver):
                 encoding="utf-8",
                 errors="replace",
                 timeout=95,
-                creationflags=_no_window_flags(),
+                **_hidden_subprocess_kwargs(),
             )
             elapsed_ms = int((time.perf_counter() - start) * 1000)
             stdout = _clean_plain_text(proc.stdout or "")
@@ -288,7 +298,7 @@ class CodexCliSolver(BaseSolver):
                 encoding="utf-8",
                 errors="replace",
                 timeout=95,
-                creationflags=_no_window_flags(),
+                **_hidden_subprocess_kwargs(),
             )
             elapsed_ms = int((time.perf_counter() - start) * 1000)
 

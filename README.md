@@ -72,17 +72,18 @@
 - Windows 10 / 11 (64-bit)
 - Python 3.10+
 
-### 1. 安装依赖并运行
+### 方式一：直接下载成品（推荐，免装 Python）
+前往 [Releases](https://github.com/TheBlueBanisters/PeekMeUp/releases/latest) 下载 `PeekMeUp.exe`，直接双击即可无黑框静默运行。
+
+### 方式二：从源码拉取运行
 ```powershell
 git clone https://github.com/TheBlueBanisters/PeekMeUp.git
 cd PeekMeUp
 
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
-
-# 启动（无黑框可用 pythonw.exe）
-.\.venv\Scripts\pythonw.exe main.py
 ```
+安装完依赖后，**直接双击项目根目录的 `launch.vbs`** 即可完全无黑框静默启动（自动优先使用 `.venv\Scripts\pythonw.exe`）。
 
 ### 2. 打包为独立单文件 `.exe`
 项目内置一键打包脚本 [build.ps1](build.ps1)（自动嵌入专属透明图标 `assets/logo.ico`）：
