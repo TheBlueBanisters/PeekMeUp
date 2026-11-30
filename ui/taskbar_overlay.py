@@ -5,7 +5,7 @@ from typing import Optional, Tuple
 
 from PIL import Image
 from PyQt5.QtCore import QBuffer, QEasingCurve, QIODevice, QPropertyAnimation, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QFont, QGuiApplication, QTextBlockFormat, QTextCursor, QWheelEvent
+from PyQt5.QtGui import QColor, QFont, QGuiApplication, QPainter, QTextBlockFormat, QTextCursor, QWheelEvent
 from PyQt5.QtWidgets import (
     QFrame,
     QTextBrowser,
@@ -15,13 +15,18 @@ from PyQt5.QtWidgets import (
 
 from config import AppConfig
 from win32_utils import (
+    MSG,
     TaskbarRect,
+    WM_MOUSEWHEEL,
     get_taskbar_free_span_uia,
     get_taskbar_rect,
     get_visible_taskbar_window_signature,
     make_taskbar_overlay_window,
     raise_above_taskbar,
 )
+import ctypes
+
+WM_POINTERWHEEL = 0x024E
 
 
 class _PassiveTextBrowser(QTextBrowser):
@@ -339,11 +344,29 @@ class TaskbarOverlay(QWidget):
         sb.setValue(0)
         self._target_scroll = 0.0
 
+    def paintEvent(self, _event) -> None:
+        # Paint 1/255 alpha fill explicitly so Windows Precision Touchpad & mouse hit-testing
+        # reliably deliver WM_MOUSEWHEEL / WM_POINTERWHEEL to this overlay without passing through.
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
+        painter.end()
+
+    def nativeEvent(self, eventType, message):
+        if eventType in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+            msg = MSG.from_address(int(message))
+            if msg.message in (WM_MOUSEWHEEL, WM_POINTERWHEEL):
+                raw_delta = (int(msg.wParam) >> 16) & 0xFFFF
+                delta = ctypes.c_short(raw_delta).value
+                if delta != 0:
+                    self.scroll_by_wheel_delta(delta)
+                    return True, 0
+        return super().nativeEvent(eventType, message)
+
     def wheelEvent(self, event: QWheelEvent) -> None:
         pix_y = event.pixelDelta().y()
         ang_y = event.angleDelta().y()
         if pix_y != 0:
-            self.scroll_by_wheel_delta(int(pix_y * 3))
+            self.scroll_by_wheel_delta(int(pix_y * 4))
             event.accept()
         elif ang_y != 0:
             self.scroll_by_wheel_delta(ang_y)
@@ -366,10 +389,10 @@ class TaskbarOverlay(QWidget):
             return
 
         step_px = max(2, self._effective_scroll_px)
-        pixel_shift = -(delta / 120.0) * step_px
 
         # Precision touchpad: high-frequency fractional events -> direct float accumulation
         if abs(delta) < 120:
+            pixel_shift = -(delta / 120.0) * step_px * 1.6
             if self._scroll_anim.state() == QPropertyAnimation.Running:
                 self._scroll_anim.stop()
                 self._target_scroll = float(sb.value())
@@ -378,6 +401,8 @@ class TaskbarOverlay(QWidget):
             )
             sb.setValue(int(round(self._target_scroll)))
             return
+
+        pixel_shift = -(delta / 120.0) * step_px
 
         # Discrete mouse wheel / keyboard step -> smooth slow animation
         if self._scroll_anim.state() != QPropertyAnimation.Running:

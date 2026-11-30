@@ -367,8 +367,15 @@ class PeekMeUpApp(QObject):
 
     def _show_welcome_overlay(self) -> None:
         welcome = (
-            f"【就绪 · {self._config.backend_summary()}】按住空格配合 Q 隐藏或显示、配合 W 全屏搜题、配合 E 框选搜题；"
-            f"鼠标悬停在此处可用滚轮或 W / S / ↑ / ↓ 慢速翻滚；右键右下角托盘图标可随时切换 agy / Codex 模型与思考强度。"
+            f"【就绪 · {self._config.backend_summary()}】按住空格配合 Q 显示/隐藏、W 全屏搜题、E 框选搜题；悬停此处支持触控板双指滑动、鼠标滚轮以及 W/S/↑/↓ 慢速翻滚。\n"
+            f"【中文】\n"
+            f"1. 答案：B. Stack（栈） 依据：栈严格遵循后进先出（LIFO）原则，最后入栈的元素最先弹出，而队列遵循先进先出（FIFO）。\n"
+            f"2. 答案：对 依据：二分查找每次将搜索区间折半，前提条件是目标序列必须有序，时间复杂度为 O(log n)。\n"
+            f"3. 答案：C 依据：在关系型数据库中，主键（Primary Key）同时具备唯一性与非空约束，用于唯一标识表中的每一行记录。\n"
+            f"【英文】\n"
+            f"1. Answer: B. Stack. Reason: A stack strictly follows LIFO (Last In, First Out), whereas a queue follows FIFO.\n"
+            f"2. Answer: True. Reason: Binary search halves the search range at each step, requiring a sorted array for O(log n) time.\n"
+            f"3. Answer: C. Reason: A primary key enforces both uniqueness and NOT NULL constraints to uniquely identify every row."
         )
         self._overlay.show_result(welcome)
         self._wheel_watcher.set_taskbar_rect(
