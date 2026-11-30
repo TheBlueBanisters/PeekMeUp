@@ -13,12 +13,96 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from config import AppConfig
+from ui.taskbar_overlay import compute_three_line_metrics
+
+
+class _AppleStepper(QWidget):
+    """macOS-style [ − ]  value  [ + ] stepper with 0 = '自动' smart jump."""
+
+    def __init__(
+        self,
+        value: int,
+        min_manual: int,
+        max_val: int,
+        auto_base: int,
+        scale: float,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._value = max(0, int(value))
+        self._min_manual = min_manual
+        self._max_val = max_val
+        self._auto_base = max(min_manual, min(max_val, auto_base))
+
+        btn_sz = int(round(26 * scale))
+        val_w = int(round(62 * scale))
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(int(round(6 * scale)))
+        lay.addStretch(1)
+
+        self._btn_reset = QPushButton("自动", self)
+        self._btn_reset.setObjectName("StepperResetBtn")
+        self._btn_reset.setFixedHeight(btn_sz)
+        self._btn_reset.clicked.connect(self._reset_auto)
+        lay.addWidget(self._btn_reset)
+
+        self._btn_minus = QPushButton("−", self)
+        self._btn_minus.setObjectName("StepperBtn")
+        self._btn_minus.setFixedSize(btn_sz, btn_sz)
+        self._btn_minus.clicked.connect(self._decrement)
+        lay.addWidget(self._btn_minus)
+
+        self._lbl = QLabel(self)
+        self._lbl.setObjectName("StepperValue")
+        self._lbl.setFixedWidth(val_w)
+        self._lbl.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self._lbl)
+
+        self._btn_plus = QPushButton("+", self)
+        self._btn_plus.setObjectName("StepperBtn")
+        self._btn_plus.setFixedSize(btn_sz, btn_sz)
+        self._btn_plus.clicked.connect(self._increment)
+        lay.addWidget(self._btn_plus)
+
+        self._refresh()
+
+    def value(self) -> int:
+        return self._value
+
+    def _reset_auto(self) -> None:
+        self._value = 0
+        self._refresh()
+
+    def _decrement(self) -> None:
+        if self._value == 0:
+            self._value = max(self._min_manual, self._auto_base - 1)
+        elif self._value <= self._min_manual:
+            self._value = 0
+        else:
+            self._value -= 1
+        self._refresh()
+
+    def _increment(self) -> None:
+        if self._value == 0:
+            self._value = min(self._max_val, self._auto_base + 1)
+        elif self._value < self._max_val:
+            self._value += 1
+        self._refresh()
+
+    def _refresh(self) -> None:
+        if self._value == 0:
+            self._lbl.setText(f"自动 ({self._auto_base})")
+            self._btn_reset.setVisible(False)
+        else:
+            self._lbl.setText(f"{self._value} px")
+            self._btn_reset.setVisible(True)
 
 
 class OpenAIApiDialog(QDialog):
@@ -36,11 +120,15 @@ class OpenAIApiDialog(QDialog):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
 
         screen = QGuiApplication.primaryScreen()
+        tb_h = 48
         scale = 1.0
         if screen is not None:
-            tb_h = max(0, screen.geometry().bottom() - screen.availableGeometry().bottom())
-            if tb_h > 0:
+            detected_h = max(0, screen.geometry().bottom() - screen.availableGeometry().bottom())
+            if detected_h > 0:
+                tb_h = detected_h
                 scale = max(1.0, min(2.4, tb_h / 48.0))
+
+        auto_font, auto_line_h = compute_three_line_metrics(tb_h)
 
         font_px = int(round(13.5 * scale))
         label_px = int(round(12.5 * scale))
@@ -54,7 +142,7 @@ class OpenAIApiDialog(QDialog):
         group_r = int(round(10 * scale))
         btn_r = int(round(8 * scale))
         close_sz = int(round(13 * scale))
-        row_h = int(round(40 * scale))
+        row_h = int(round(42 * scale))
 
         base_font = QFont("Noto Sans SC")
         base_font.setPixelSize(font_px)
@@ -114,7 +202,41 @@ class OpenAIApiDialog(QDialog):
                 font-family: "Noto Sans SC Medium", "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
                 font-size: {label_px}px;
             }}
-            QLineEdit, QSpinBox {{
+            QLabel#StepperValue {{
+                color: #F5F5F7;
+                font-family: "Noto Sans SC Medium", "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
+                font-size: {label_px}px;
+            }}
+            QPushButton#StepperBtn {{
+                background-color: #34343A;
+                border: 1px solid #45454E;
+                border-radius: {int(round(6 * scale))}px;
+                color: #F5F5F7;
+                font-family: "Noto Sans SC Medium", "Segoe UI", sans-serif;
+                font-size: {int(round(15 * scale))}px;
+                padding: 0px;
+            }}
+            QPushButton#StepperBtn:hover {{
+                background-color: #46464F;
+            }}
+            QPushButton#StepperBtn:pressed {{
+                background-color: #0A84FF;
+                border-color: #0A84FF;
+            }}
+            QPushButton#StepperResetBtn {{
+                background-color: transparent;
+                border: 1px solid #3F3F48;
+                border-radius: {int(round(6 * scale))}px;
+                padding: 0px {int(round(8 * scale))}px;
+                color: #98989F;
+                font-family: "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
+                font-size: {sec_px}px;
+            }}
+            QPushButton#StepperResetBtn:hover {{
+                background-color: #34343A;
+                color: #F5F5F7;
+            }}
+            QLineEdit {{
                 background-color: transparent;
                 border: none;
                 color: #F5F5F7;
@@ -122,16 +244,6 @@ class OpenAIApiDialog(QDialog):
                 font-size: {font_px}px;
                 padding: {int(round(4 * scale))}px {int(round(6 * scale))}px;
                 selection-background-color: #0A84FF;
-            }}
-            QSpinBox {{
-                background-color: #323238;
-                border-radius: {int(round(6 * scale))}px;
-                padding: {int(round(4 * scale))}px {int(round(8 * scale))}px;
-            }}
-            QSpinBox::up-button, QSpinBox::down-button {{
-                width: {int(round(18 * scale))}px;
-                border: none;
-                background: transparent;
             }}
             QPushButton#ToggleEyeBtn {{
                 background-color: #34343A;
@@ -230,7 +342,12 @@ class OpenAIApiDialog(QDialog):
             gl.setSpacing(0)
             return g, gl
 
-        def _make_row(parent_group: QFrame, label_text: str, widget: QWidget, extra: Optional[QWidget] = None) -> QWidget:
+        def _make_row(
+            parent_group: QFrame,
+            label_text: str,
+            widget: QWidget,
+            extra: Optional[QWidget] = None,
+        ) -> QWidget:
             row_w = QWidget(parent_group)
             row_w.setFixedHeight(row_h)
             rl = QHBoxLayout(row_w)
@@ -253,27 +370,32 @@ class OpenAIApiDialog(QDialog):
             return d
 
         # --- Section 1: Display & Typography ---
-        sec1 = QLabel("底栏显示（0 为按屏幕自动适配 3 行）", card)
+        sec1 = QLabel("底栏排版", card)
         sec1.setObjectName("SectionLabel")
         root.addWidget(sec1)
 
         disp_group, disp_layout = _make_group()
 
-        self._font_spin = QSpinBox(disp_group)
-        self._font_spin.setRange(0, 32)
-        self._font_spin.setSpecialValueText("自动")
-        self._font_spin.setSuffix(" px")
-        self._font_spin.setValue(max(0, int(config.font_size)))
+        self._font_stepper = _AppleStepper(
+            value=config.font_size,
+            min_manual=9,
+            max_val=32,
+            auto_base=auto_font,
+            scale=scale,
+            parent=disp_group,
+        )
+        self._line_stepper = _AppleStepper(
+            value=config.line_height_px,
+            min_manual=10,
+            max_val=48,
+            auto_base=auto_line_h,
+            scale=scale,
+            parent=disp_group,
+        )
 
-        self._line_spin = QSpinBox(disp_group)
-        self._line_spin.setRange(0, 48)
-        self._line_spin.setSpecialValueText("自动")
-        self._line_spin.setSuffix(" px")
-        self._line_spin.setValue(max(0, int(config.line_height_px)))
-
-        disp_layout.addWidget(_make_row(disp_group, "字体大小", self._font_spin))
+        disp_layout.addWidget(_make_row(disp_group, "字体大小", self._font_stepper))
         disp_layout.addWidget(_divider(disp_group))
-        disp_layout.addWidget(_make_row(disp_group, "行高间距", self._line_spin))
+        disp_layout.addWidget(_make_row(disp_group, "行高间距", self._line_stepper))
         root.addWidget(disp_group)
 
         # --- Section 2: OpenAI API ---
@@ -348,8 +470,8 @@ class OpenAIApiDialog(QDialog):
     def _on_save(self) -> None:
         updated = replace(
             self._config,
-            font_size=self._font_spin.value(),
-            line_height_px=self._line_spin.value(),
+            font_size=self._font_stepper.value(),
+            line_height_px=self._line_stepper.value(),
             openai_api_key=self._api_key.text().strip(),
             openai_base_url=self._base_url.text().strip() or "https://api.openai.com/v1",
             openai_model=self._model.text().strip() or "gpt-4o-mini",
