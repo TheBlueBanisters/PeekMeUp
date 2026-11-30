@@ -165,14 +165,17 @@ def _detect_taskbar_free_span(
     if not spans:
         return None, is_dark
 
-    # Prefer the rightmost empty span that sits to the right of the app icons
-    # (center-right region between app icons and system tray)
-    right_spans = [s for s in spans if s[1] > w * 0.45]
+    # Choose the best truly empty span: prefer right side only if it's genuinely roomy;
+    # otherwise automatically use the widest empty span (e.g. left of Start button when many apps are open).
+    widest = max(spans, key=lambda s: s[1] - s[0])
+    widest_w = widest[1] - widest[0]
+    right_spans = [s for s in spans if s[0] >= w * 0.40]
     if right_spans:
-        # Pick the widest span in the right half (usually the exact gap before system tray)
-        best = max(right_spans, key=lambda s: s[1] - s[0])
+        best_right = max(right_spans, key=lambda s: s[1] - s[0])
+        best_right_w = best_right[1] - best_right[0]
+        best = best_right if (best_right_w >= w * 0.22 or best_right_w >= widest_w * 0.75) else widest
     else:
-        best = max(spans, key=lambda s: s[1] - s[0])
+        best = widest
 
     # Convert back to logical pixels with a proportional margin on both left & right sides
     pad = max(8, int(round(tb_h * 0.20)))
@@ -532,10 +535,9 @@ class TaskbarOverlay(QWidget):
             else:
                 rel_x = free_r - w
         else:
-            # Conservative fallback: right-side slot before system tray
-            tray_reserve = max(220, int(tb_w * 0.14))
-            w = min(preferred_w, max(180, int(tb_w * 0.28)))
-            rel_x = max(0, tb_w - tray_reserve - w)
+            # Conservative fallback: left-side margin before centered Win11 icons
+            w = min(preferred_w, max(160, int(tb_w * 0.22)))
+            rel_x = max(8, pad)
 
         x = tb_x + rel_x
         self._current_rel_span = (rel_x, rel_x + w)

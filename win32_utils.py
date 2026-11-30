@@ -65,6 +65,9 @@ LRESULT = ctypes.c_ssize_t
 user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
 user32.FindWindowW.restype = wintypes.HWND
 
+user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowExW.restype = wintypes.HWND
+
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
 
@@ -219,14 +222,13 @@ def _make_guid(s: str) -> _GUID:
 
 _CLSID_CUIAUTOMATION = _make_guid("{ff48dba4-60ef-4201-aa87-54103eef594e}")
 _IID_IUIAUTOMATION = _make_guid("{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}")
-_UIA_OCCUPYING_TYPES = {
-    50000,  # Button (Start, Taskbar app icons, Tray icons, Clock)
-    50002,  # CheckBox / Toggle
-    50004,  # Edit (Search box)
-    50006,  # Image
-    50011,  # MenuItem
-    50018,  # SplitButton
-    50020,  # Text (Clock / Search label)
+# Container control types that span large empty portions of the taskbar and should NOT mark space occupied
+_UIA_CONTAINER_TYPES = {
+    50008,  # List
+    50021,  # ToolBar
+    50026,  # Group
+    50032,  # Window
+    50033,  # Pane
 }
 _UIA_OBJ = None
 _UIA_TRUE_COND = None
@@ -350,7 +352,18 @@ def get_taskbar_free_span_uia(
             return None
 
         occupied: list[Tuple[int, int]] = []
-        max_item_w = int(tb_w_uia * 0.45)
+        max_item_w = int(tb_w_uia * 0.35)
+
+        # Hard-reserve TrayNotifyWnd (chevron, IME, tray icons, clock) so we NEVER overlap it
+        tray_hwnd = user32.FindWindowExW(hwnd, None, "TrayNotifyWnd", None)
+        if tray_hwnd:
+            tr = wintypes.RECT()
+            if user32.GetWindowRect(tray_hwnd, ctypes.byref(tr)):
+                tb_phys = get_taskbar_rect()
+                if tb_phys and tb_phys.width > 0:
+                    phys_to_uia = tb_w_uia / float(tb_phys.width)
+                    tl = max(0, int((tr.left - tb_phys.left) * phys_to_uia))
+                    occupied.append((tl, tb_w_uia))
 
         for i in range(count.value):
             child = ctypes.c_void_p()
@@ -371,7 +384,9 @@ def get_taskbar_free_span_uia(
                 ct = ctypes.c_int(0)
                 if c_get_type(child, ctypes.byref(ct)) != 0:
                     continue
-                if ct.value not in _UIA_OCCUPYING_TYPES:
+                # Skip broad container panes; count every leaf/interactive control
+                # (Button, ListItem, Custom, Image, Text, Edit, CheckBox, SplitButton, etc.)
+                if ct.value in _UIA_CONTAINER_TYPES:
                     continue
 
                 rc = wintypes.RECT()
@@ -379,7 +394,7 @@ def get_taskbar_free_span_uia(
                     continue
                 iw = rc.right - rc.left
                 ih = rc.bottom - rc.top
-                if iw <= 2 or ih <= 4 or iw > max_item_w:
+                if iw < 6 or ih < 6 or iw > max_item_w:
                     continue
                 rel_l = max(0, rc.left - tb_rc.left)
                 rel_r = min(tb_w_uia, rc.right - tb_rc.left)
@@ -391,12 +406,12 @@ def get_taskbar_free_span_uia(
         if not occupied:
             return None
 
-        # Merge overlapping occupied intervals
+        # Merge overlapping or nearly adjacent occupied intervals
         occupied.sort()
         merged: list[Tuple[int, int]] = [occupied[0]]
         for l, r in occupied[1:]:
             prev_l, prev_r = merged[-1]
-            if l <= prev_r + 6:
+            if l <= prev_r + 10:
                 merged[-1] = (prev_l, max(prev_r, r))
             else:
                 merged.append((l, r))
@@ -415,14 +430,25 @@ def get_taskbar_free_span_uia(
             return None
 
         scale = target_tb_width / float(tb_w_uia)
-        min_gap = max(80, int(tb_w_uia * 0.05))
+        min_gap = max(100, int(tb_w_uia * 0.08))
         valid_gaps = [g for g in gaps if (g[1] - g[0]) >= min_gap]
         if not valid_gaps:
-            return None
-
-        # Prefer the widest empty gap on the right half (between app icons and system tray)
-        right_gaps = [g for g in valid_gaps if g[1] > tb_w_uia * 0.45]
-        best = max(right_gaps or valid_gaps, key=lambda g: g[1] - g[0])
+            # Even on an extremely crowded taskbar, pick the single widest gap instead of overlapping icons
+            best = max(gaps, key=lambda g: g[1] - g[0])
+        else:
+            widest = max(valid_gaps, key=lambda g: g[1] - g[0])
+            widest_w = widest[1] - widest[0]
+            # Prefer right-side gap ONLY when it is genuinely roomy (>= 22% of taskbar or >= 75% of widest)
+            right_gaps = [g for g in valid_gaps if g[0] >= tb_w_uia * 0.40]
+            if right_gaps:
+                best_right = max(right_gaps, key=lambda g: g[1] - g[0])
+                best_right_w = best_right[1] - best_right[0]
+                if best_right_w >= tb_w_uia * 0.22 or best_right_w >= widest_w * 0.75:
+                    best = best_right
+                else:
+                    best = widest
+            else:
+                best = widest
 
         left_log = int(round(best[0] * scale)) + pad
         right_log = int(round(best[1] * scale)) - pad
