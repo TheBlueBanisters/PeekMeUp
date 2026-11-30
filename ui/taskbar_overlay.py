@@ -1,0 +1,531 @@
+from __future__ import annotations
+
+from io import BytesIO
+from typing import Optional, Tuple
+
+from PIL import Image
+from PyQt5.QtCore import QBuffer, QEasingCurve, QIODevice, QPropertyAnimation, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QFont, QGuiApplication, QTextBlockFormat, QTextCursor, QWheelEvent
+from PyQt5.QtWidgets import (
+    QFrame,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
+
+from config import AppConfig
+from win32_utils import (
+    TaskbarRect,
+    get_taskbar_free_span_uia,
+    get_taskbar_rect,
+    get_visible_taskbar_window_signature,
+    make_taskbar_overlay_window,
+    raise_above_taskbar,
+)
+
+
+class _PassiveTextBrowser(QTextBrowser):
+    """Read-only transparent text view that forwards wheel events to slow-scroll."""
+
+    def __init__(self, on_wheel, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._on_wheel = on_wheel
+        self.setReadOnly(True)
+        self.setOpenExternalLinks(False)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setTextInteractionFlags(Qt.NoTextInteraction)
+        self.viewport().setAutoFillBackground(False)
+        self.document().setDocumentMargin(1.0)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        delta = event.angleDelta().y()
+        if delta != 0:
+            self._on_wheel(delta)
+            event.accept()
+        else:
+            event.ignore()
+
+
+def _detect_taskbar_free_span(
+    tb_x: int,
+    tb_y: int,
+    tb_w: int,
+    tb_h: int,
+    ignore_span: Optional[Tuple[int, int]] = None,
+) -> Tuple[Optional[Tuple[int, int]], bool]:
+    """
+    Scan the Windows taskbar strip to find the cleanest empty horizontal span
+    between the rightmost app icon and the system tray (right side).
+
+    Returns ((free_left_rel, free_right_rel), is_dark_taskbar).
+    Coordinates are relative to tb_x in logical pixels.
+    """
+    screen = QGuiApplication.primaryScreen()
+    if screen is None or tb_w <= 0 or tb_h <= 0:
+        return None, True
+
+    pm = screen.grabWindow(0, tb_x, tb_y, tb_w, tb_h)
+    if pm.isNull():
+        return None, True
+
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    pm.save(buf, "BMP")
+    raw = bytes(buf.data())
+    buf.close()
+
+    try:
+        img = Image.open(BytesIO(raw)).convert("RGB")
+    except Exception:
+        return None, True
+
+    w, h = img.size
+    if w < 100 or h < 12:
+        return None, True
+
+    px = img.load()
+    scale_x = w / float(tb_w)
+
+    # Sample background color from the top/bottom quiet margin rows of the taskbar
+    sample_ys = [max(0, min(h - 1, y)) for y in (1, 2, h - 2, h - 3)]
+    rs, gs, bs = [], [], []
+    step_s = max(1, w // 80)
+    for x in range(0, w, step_s):
+        for y in sample_ys:
+            r, g, b = px[x, y]
+            rs.append(r)
+            gs.append(g)
+            bs.append(b)
+    rs.sort()
+    gs.sort()
+    bs.sort()
+    bg_r = rs[len(rs) // 2]
+    bg_g = gs[len(gs) // 2]
+    bg_b = bs[len(bs) // 2]
+    is_dark = (0.299 * bg_r + 0.587 * bg_g + 0.114 * bg_b) < 128
+
+    # Scan the middle vertical band where taskbar icons & tray glyphs live
+    y_start = max(2, int(h * 0.18))
+    y_end = min(h - 2, int(h * 0.82))
+    y_step = max(1, (y_end - y_start) // 12)
+
+    ign_l = int(ignore_span[0] * scale_x) if ignore_span else -1
+    ign_r = int(ignore_span[1] * scale_x) if ignore_span else -1
+
+    # Classify each column (sampled every 2px for speed) as occupied or empty
+    col_step = 2
+    occupied = [False] * w
+    threshold = 24
+    for x in range(0, w, col_step):
+        if ign_l <= x <= ign_r:
+            # Treat our own currently drawn text area as empty during live re-scans
+            continue
+        is_occ = False
+        for y in range(y_start, y_end, y_step):
+            r, g, b = px[x, y]
+            if (
+                abs(r - bg_r) + abs(g - bg_g) + abs(b - bg_b)
+            ) > threshold * 2:
+                is_occ = True
+                break
+        if is_occ:
+            for dx in range(col_step):
+                if x + dx < w:
+                    occupied[x + dx] = True
+
+    # Find contiguous empty runs >= 120px wide
+    spans: list[Tuple[int, int]] = []
+    run_start: Optional[int] = None
+    for x in range(w):
+        if not occupied[x]:
+            if run_start is None:
+                run_start = x
+        else:
+            if run_start is not None:
+                if x - run_start >= int(120 * scale_x):
+                    spans.append((run_start, x))
+                run_start = None
+    if run_start is not None and w - run_start >= int(120 * scale_x):
+        spans.append((run_start, w))
+
+    if not spans:
+        return None, is_dark
+
+    # Prefer the rightmost empty span that sits to the right of the app icons
+    # (center-right region between app icons and system tray)
+    right_spans = [s for s in spans if s[1] > w * 0.45]
+    if right_spans:
+        # Pick the widest span in the right half (usually the exact gap before system tray)
+        best = max(right_spans, key=lambda s: s[1] - s[0])
+    else:
+        best = max(spans, key=lambda s: s[1] - s[0])
+
+    # Convert back to logical pixels with a proportional margin on both left & right sides
+    pad = max(8, int(round(tb_h * 0.20)))
+    left_log = int(round(best[0] / scale_x)) + pad
+    right_log = int(round(best[1] / scale_x)) - pad
+    if right_log - left_log < max(90, int(tb_w * 0.06)):
+        return None, is_dark
+    return (left_log, right_log), is_dark
+
+
+def compute_two_line_font_px(taskbar_height: int) -> int:
+    """
+    Compute font pixel size so the taskbar overlay cleanly displays ~2 lines of text
+    across any resolution/DPI (e.g. 40px -> 12px, 48px -> 15px, 72px -> 23px, 96px -> 32px).
+    """
+    overlay_h = max(30, taskbar_height - 4)
+    content_h = max(24, overlay_h - 4)
+    return max(11, min(36, int(round(content_h / 2.75))))
+
+
+class TaskbarOverlay(QWidget):
+    """
+    Ultra-minimal transparent text overlay pinned directly on top of the Windows taskbar.
+    Adaptively detects existing taskbar icons and shifts right / shrinks to fit empty space.
+    """
+
+    geometry_updated = pyqtSignal(object)  # emits TaskbarRect (physical pixels) of this overlay
+
+    def __init__(self, config: AppConfig, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._config = config
+        self._target_scroll: float = 0.0
+        self._is_dark_taskbar: bool = True
+        self._current_rel_span: Optional[Tuple[int, int]] = None
+        self._last_win_sig: Tuple[int, ...] = ()
+        self._effective_font_px: int = 16
+        self._effective_scroll_px: int = 8
+
+        self.setWindowFlags(
+            Qt.FramelessWindowHint
+            | Qt.WindowStaysOnTopHint
+            | Qt.Tool
+            | Qt.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+
+        self._build_ui()
+        self._apply_style()
+
+        # Smooth scroll animation for slow, jitter-free reading on the taskbar
+        self._scroll_anim = QPropertyAnimation(
+            self._text_view.verticalScrollBar(), b"value", self
+        )
+        self._scroll_anim.setEasingCurve(QEasingCurve.OutCubic)
+
+        # Keep pinned above the Windows taskbar
+        self._pin_timer = QTimer(self)
+        self._pin_timer.setInterval(400)
+        self._pin_timer.timeout.connect(self._keep_above_taskbar)
+
+        # Watch for newly opened/closed apps on the taskbar to adaptively dodge icons
+        self._adapt_timer = QTimer(self)
+        self._adapt_timer.setInterval(800)
+        self._adapt_timer.timeout.connect(self._adaptive_relayout)
+
+        # React automatically to monitor resolution / DPI / taskbar changes
+        self._connect_screen_signals()
+
+    def _connect_screen_signals(self) -> None:
+        app_inst = QGuiApplication.instance()
+        if app_inst is not None:
+            app_inst.primaryScreenChanged.connect(self._on_screen_changed)
+            app_inst.screenAdded.connect(self._on_screen_changed)
+            app_inst.screenRemoved.connect(self._on_screen_changed)
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            screen.geometryChanged.connect(self._on_screen_changed)
+            screen.availableGeometryChanged.connect(self._on_screen_changed)
+            screen.logicalDotsPerInchChanged.connect(self._on_screen_changed)
+
+    def _on_screen_changed(self, *_args) -> None:
+        if self.isVisible():
+            QTimer.singleShot(200, lambda: self.isVisible() and self.sync_to_taskbar(live_rescan=True))
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(4, 1, 4, 1)
+        outer.setSpacing(0)
+
+        self._text_view = _PassiveTextBrowser(self.scroll_by_wheel_delta, self)
+        outer.addWidget(self._text_view)
+
+    def _set_compact_text(self, text: str) -> None:
+        self._text_view.setPlainText(text)
+        cursor = self._text_view.textCursor()
+        cursor.select(QTextCursor.Document)
+        fmt = QTextBlockFormat()
+        fmt.setLineHeight(106, QTextBlockFormat.ProportionalHeight)
+        fmt.setTopMargin(0)
+        fmt.setBottomMargin(1)
+        cursor.mergeBlockFormat(fmt)
+        cursor.clearSelection()
+        self._text_view.setTextCursor(cursor)
+
+    def apply_config(self, config: AppConfig) -> None:
+        self._config = config
+        self._apply_style()
+        self.sync_to_taskbar(live_rescan=self.isVisible())
+
+    def _apply_style(self, taskbar_height: Optional[int] = None) -> None:
+        alpha = max(0.35, min(1.0, float(self._config.overlay_opacity)))
+        text_alpha = int(alpha * 240)
+
+        if int(self._config.font_size) > 0:
+            font_size = max(10, min(36, int(self._config.font_size)))
+        else:
+            if taskbar_height is None:
+                box = self._get_taskbar_logical_box()
+                taskbar_height = box[3] if box else 48
+            font_size = compute_two_line_font_px(taskbar_height)
+
+        self._effective_font_px = font_size
+        if int(self._config.scroll_step_px) > 0:
+            self._effective_scroll_px = max(2, int(self._config.scroll_step_px))
+        else:
+            # ~0.42 of one line height per scroll step -> uniformly slow across all DPIs
+            self._effective_scroll_px = max(4, int(round(font_size * 0.42)))
+
+        font = QFont("Microsoft YaHei UI", font_size)
+        font.setPixelSize(font_size)
+        self._text_view.setFont(font)
+
+        if self._is_dark_taskbar:
+            text_color = f"rgba(148, 156, 168, {text_alpha})"
+        else:
+            text_color = f"rgba(82, 88, 98, {text_alpha})"
+
+        self.setStyleSheet(
+            f"""
+            QWidget {{
+                background: transparent;
+            }}
+            QTextBrowser {{
+                background: transparent;
+                border: none;
+                color: {text_color};
+                font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+                font-size: {font_size}px;
+                padding: 0px;
+                margin: 0px;
+            }}
+            """
+        )
+
+    def show_loading(self, message: str = "正在搜题...") -> None:
+        self._set_compact_text(message)
+        self._reset_scroll()
+        self.show_on_taskbar()
+
+    def show_result(self, text: str, is_error: bool = False) -> None:
+        self._set_compact_text(text)
+        self._reset_scroll()
+        self.show_on_taskbar()
+
+    def _reset_scroll(self) -> None:
+        self._scroll_anim.stop()
+        sb = self._text_view.verticalScrollBar()
+        sb.setValue(0)
+        self._target_scroll = 0.0
+
+    def scroll_by_wheel_delta(self, delta: int) -> None:
+        """
+        Very slow, smooth scrolling driven by mouse wheel delta (120 per standard notch).
+        Positive delta scrolls up; negative delta scrolls down.
+        """
+        if not self.isVisible():
+            return
+        sb = self._text_view.verticalScrollBar()
+        if sb.maximum() <= 0:
+            return
+
+        step_px = max(2, self._effective_scroll_px)
+        pixel_shift = -(delta / 120.0) * step_px
+
+        if self._scroll_anim.state() != QPropertyAnimation.Running:
+            self._target_scroll = float(sb.value())
+
+        self._target_scroll = max(
+            0.0, min(float(sb.maximum()), self._target_scroll + pixel_shift)
+        )
+        target_int = int(round(self._target_scroll))
+
+        self._scroll_anim.stop()
+        self._scroll_anim.setDuration(max(30, int(self._config.smooth_scroll_ms)))
+        self._scroll_anim.setStartValue(sb.value())
+        self._scroll_anim.setEndValue(target_int)
+        self._scroll_anim.start()
+
+    def _get_taskbar_logical_box(self) -> Optional[Tuple[int, int, int, int]]:
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return None
+        geo = screen.geometry()
+        avail = screen.availableGeometry()
+        dpr = screen.devicePixelRatio() or 1.0
+
+        if avail.bottom() < geo.bottom():
+            return (geo.left(), avail.bottom() + 1, geo.width(), geo.bottom() - avail.bottom())
+        if avail.top() > geo.top():
+            return (geo.left(), geo.top(), geo.width(), avail.top() - geo.top())
+
+        tb_phys = get_taskbar_rect()
+        if tb_phys and tb_phys.width > 0 and tb_phys.height > 0:
+            return (
+                int(round(tb_phys.left / dpr)),
+                int(round(tb_phys.top / dpr)),
+                int(round(tb_phys.width / dpr)),
+                int(round(tb_phys.height / dpr)),
+            )
+        tb_h = 48
+        return (geo.left(), geo.bottom() - tb_h + 1, geo.width(), tb_h)
+
+    def get_current_taskbar_physical_rect(self) -> Optional[TaskbarRect]:
+        """Return physical pixel rect of the Windows taskbar for the mouse wheel hook."""
+        tb = get_taskbar_rect()
+        if tb and tb.width > 0 and tb.height > 0:
+            return tb
+        box = self._get_taskbar_logical_box()
+        if box is None:
+            return None
+        screen = QGuiApplication.primaryScreen()
+        dpr = (screen.devicePixelRatio() or 1.0) if screen else 1.0
+        x, y, w, h = box
+        return TaskbarRect(
+            int(round(x * dpr)),
+            int(round(y * dpr)),
+            int(round((x + w) * dpr)),
+            int(round((y + h) * dpr)),
+        )
+
+    def get_overlay_physical_rect(self) -> Optional[TaskbarRect]:
+        """Return physical pixel rect of this answer overlay window for hover-scroll hit testing."""
+        screen = QGuiApplication.primaryScreen()
+        dpr = (screen.devicePixelRatio() or 1.0) if screen else 1.0
+        geo = self.geometry()
+        if geo.width() <= 0 or geo.height() <= 0:
+            return None
+        return TaskbarRect(
+            int(round(geo.left() * dpr)),
+            int(round(geo.top() * dpr)),
+            int(round((geo.left() + geo.width()) * dpr)),
+            int(round((geo.top() + geo.height()) * dpr)),
+        )
+
+    def sync_to_taskbar(self, live_rescan: bool = False) -> None:
+        """
+        Adaptively place this transparent text overlay inside the empty region
+        of the Windows taskbar (to the right of existing app icons, before the system tray).
+        Uses zero-flicker Windows UI Automation as primary icon detector so newly opened
+        taskbar icons are dodged immediately without hiding or flickering the text.
+        """
+        box = self._get_taskbar_logical_box()
+        if box is None:
+            return
+        tb_x, tb_y, tb_w, tb_h = box
+
+        pad = max(8, int(round(tb_h * 0.20)))
+        free_span = get_taskbar_free_span_uia(tb_w, pad=pad)
+        is_dark = self._is_dark_taskbar
+
+        # On first show (not live_rescan) or if UIA is unavailable, also sample dark/light & fallback span
+        if free_span is None or not live_rescan:
+            pixel_span, is_dark = _detect_taskbar_free_span(
+                tb_x,
+                tb_y,
+                tb_w,
+                tb_h,
+                ignore_span=self._current_rel_span if live_rescan else None,
+            )
+            if free_span is None:
+                free_span = pixel_span
+
+        self._last_win_sig = get_visible_taskbar_window_signature()
+
+        desired_font = (
+            max(10, min(36, int(self._config.font_size)))
+            if int(self._config.font_size) > 0
+            else compute_two_line_font_px(tb_h)
+        )
+        if is_dark != self._is_dark_taskbar or desired_font != self._effective_font_px:
+            self._is_dark_taskbar = is_dark
+            self._apply_style(taskbar_height=tb_h)
+
+        ratio = max(0.20, min(1.0, float(self._config.overlay_width_ratio)))
+        preferred_w = max(220, int(tb_w * ratio))
+        h = max(32, tb_h - 4)
+        y = tb_y + (tb_h - h) // 2
+
+        if free_span is not None:
+            free_l, free_r = free_span
+            avail_w = max(120, free_r - free_l)
+            # Fill up to the maximum available free width (capped only if user manually lowered ratio < 1.0)
+            w = avail_w if ratio >= 0.99 else min(preferred_w, avail_w)
+            align = (self._config.overlay_align or "right").lower()
+            if align == "left":
+                rel_x = free_l
+            elif align == "center":
+                rel_x = free_l + (avail_w - w) // 2
+            else:
+                rel_x = free_r - w
+        else:
+            # Conservative fallback: right-side slot before system tray
+            tray_reserve = max(220, int(tb_w * 0.14))
+            w = min(preferred_w, max(180, int(tb_w * 0.28)))
+            rel_x = max(0, tb_w - tray_reserve - w)
+
+        x = tb_x + rel_x
+        self._current_rel_span = (rel_x, rel_x + w)
+
+        # Only update geometry if changed meaningfully (prevents jitter)
+        if (
+            abs(self.x() - x) > 3
+            or abs(self.y() - y) > 2
+            or abs(self.width() - w) > 6
+            or abs(self.height() - h) > 2
+        ):
+            self.setFixedSize(w, h)
+            self.move(x, y)
+
+        self.geometry_updated.emit(self.get_overlay_physical_rect())
+
+        hwnd = int(self.winId())
+        make_taskbar_overlay_window(hwnd)
+        raise_above_taskbar(hwnd)
+
+    def show_on_taskbar(self) -> None:
+        self.sync_to_taskbar(live_rescan=self.isVisible())
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        hwnd = int(self.winId())
+        make_taskbar_overlay_window(hwnd)
+        raise_above_taskbar(hwnd)
+        if not self._pin_timer.isActive():
+            self._pin_timer.start()
+        if not self._adapt_timer.isActive():
+            self._adapt_timer.start()
+
+    def hide_overlay(self) -> None:
+        self._pin_timer.stop()
+        self._adapt_timer.stop()
+        self.hide()
+
+    def _keep_above_taskbar(self) -> None:
+        if not self.isVisible():
+            self._pin_timer.stop()
+            return
+        raise_above_taskbar(int(self.winId()))
+
+    def _adaptive_relayout(self) -> None:
+        if not self.isVisible():
+            self._adapt_timer.stop()
+            return
+        # UIA query is zero-flicker and ~3ms, so poll directly to catch newly opened,
+        # closed, pinned, or animated taskbar icons immediately.
+        self.sync_to_taskbar(live_rescan=True)
