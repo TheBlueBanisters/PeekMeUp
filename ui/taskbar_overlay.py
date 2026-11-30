@@ -275,7 +275,7 @@ class TaskbarOverlay(QWidget):
         fmt.setTopMargin(0)
         fmt.setBottomMargin(1)
         cursor.mergeBlockFormat(fmt)
-        cursor.clearSelection()
+        cursor.movePosition(QTextCursor.Start)
         self._text_view.setTextCursor(cursor)
 
     def apply_config(self, config: AppConfig) -> None:
