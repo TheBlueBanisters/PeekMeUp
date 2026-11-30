@@ -43,7 +43,7 @@ class _PassiveTextBrowser(QTextBrowser):
         self.setFocusPolicy(Qt.NoFocus)
         self.setTextInteractionFlags(Qt.NoTextInteraction)
         self.viewport().setAutoFillBackground(False)
-        self.document().setDocumentMargin(1.0)
+        self.document().setDocumentMargin(0.5)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         # Support both precision touchpad pixelDelta and standard angleDelta
@@ -186,14 +186,21 @@ def _detect_taskbar_free_span(
     return (left_log, right_log), is_dark
 
 
-def compute_two_line_font_px(taskbar_height: int) -> int:
+def compute_three_line_metrics(taskbar_height: int) -> Tuple[int, int]:
     """
-    Compute font pixel size so the taskbar overlay cleanly displays ~2 lines of text
-    across any resolution/DPI (e.g. 40px -> 12px, 48px -> 15px, 72px -> 23px, 96px -> 32px).
+    Compute (font_px, line_height_px) so the taskbar overlay cleanly fits 3 compact lines
+    across any resolution/DPI without clipping or overlap:
+      40px -> font 10px, line 12px (3 lines = 36px)
+      48px -> font 12px, line 15px (3 lines = 45px)
+      60px -> font 15px, line 19px (3 lines = 57px)
+      72px -> font 18px, line 23px (3 lines = 69px)
+      96px -> font 25px, line 31px (3 lines = 93px)
     """
-    overlay_h = max(30, taskbar_height - 4)
-    content_h = max(24, overlay_h - 4)
-    return max(11, min(36, int(round(content_h / 2.75))))
+    overlay_h = max(30, taskbar_height - 2)
+    content_h = max(27, overlay_h - 1)
+    line_h = max(11, content_h // 3)
+    font_px = max(9, min(28, int(round(line_h * 0.80))))
+    return font_px, line_h
 
 
 class TaskbarOverlay(QWidget):
@@ -211,8 +218,9 @@ class TaskbarOverlay(QWidget):
         self._is_dark_taskbar: bool = True
         self._current_rel_span: Optional[Tuple[int, int]] = None
         self._last_win_sig: Tuple[int, ...] = ()
-        self._effective_font_px: int = 16
-        self._effective_scroll_px: int = 8
+        self._effective_font_px: int = 12
+        self._effective_line_h: int = 15
+        self._effective_scroll_px: int = 6
 
         self.setWindowFlags(
             Qt.FramelessWindowHint
@@ -263,23 +271,26 @@ class TaskbarOverlay(QWidget):
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(4, 1, 4, 1)
+        outer.setContentsMargins(4, 0, 4, 0)
         outer.setSpacing(0)
 
         self._text_view = _PassiveTextBrowser(self.scroll_by_wheel_delta, self)
         outer.addWidget(self._text_view)
 
-    def _set_compact_text(self, text: str) -> None:
-        self._text_view.setPlainText(text)
+    def _apply_compact_block_format(self) -> None:
         cursor = self._text_view.textCursor()
         cursor.select(QTextCursor.Document)
         fmt = QTextBlockFormat()
-        fmt.setLineHeight(106, QTextBlockFormat.ProportionalHeight)
+        fmt.setLineHeight(self._effective_line_h, QTextBlockFormat.FixedHeight)
         fmt.setTopMargin(0)
-        fmt.setBottomMargin(1)
+        fmt.setBottomMargin(0)
         cursor.mergeBlockFormat(fmt)
         cursor.movePosition(QTextCursor.Start)
         self._text_view.setTextCursor(cursor)
+
+    def _set_compact_text(self, text: str) -> None:
+        self._text_view.setPlainText(text)
+        self._apply_compact_block_format()
 
     def apply_config(self, config: AppConfig) -> None:
         self._config = config
@@ -290,20 +301,25 @@ class TaskbarOverlay(QWidget):
         alpha = max(0.35, min(1.0, float(self._config.overlay_opacity)))
         text_alpha = int(alpha * 240)
 
+        if taskbar_height is None:
+            box = self._get_taskbar_logical_box()
+            taskbar_height = box[3] if box else 48
+
+        auto_font, auto_line_h = compute_three_line_metrics(taskbar_height)
         if int(self._config.font_size) > 0:
-            font_size = max(10, min(36, int(self._config.font_size)))
+            font_size = max(9, min(32, int(self._config.font_size)))
+            line_h = max(font_size + 2, int(round(font_size * 1.24)))
         else:
-            if taskbar_height is None:
-                box = self._get_taskbar_logical_box()
-                taskbar_height = box[3] if box else 48
-            font_size = compute_two_line_font_px(taskbar_height)
+            font_size = auto_font
+            line_h = auto_line_h
 
         self._effective_font_px = font_size
+        self._effective_line_h = line_h
         if int(self._config.scroll_step_px) > 0:
             self._effective_scroll_px = max(2, int(self._config.scroll_step_px))
         else:
             # ~0.42 of one line height per scroll step -> uniformly slow across all DPIs
-            self._effective_scroll_px = max(4, int(round(font_size * 0.42)))
+            self._effective_scroll_px = max(3, int(round(line_h * 0.42)))
 
         font = QFont("Microsoft YaHei UI", font_size)
         font.setPixelSize(font_size)
@@ -330,6 +346,8 @@ class TaskbarOverlay(QWidget):
             }}
             """
         )
+        if self._text_view.toPlainText():
+            self._apply_compact_block_format()
 
     def show_loading(self, message: str = "正在搜题...") -> None:
         self._set_compact_text(message)
@@ -508,18 +526,22 @@ class TaskbarOverlay(QWidget):
 
         self._last_win_sig = get_visible_taskbar_window_signature()
 
-        desired_font = (
-            max(10, min(36, int(self._config.font_size)))
+        desired_font, desired_line_h = (
+            (max(9, min(32, int(self._config.font_size))), max(11, int(round(int(self._config.font_size) * 1.24))))
             if int(self._config.font_size) > 0
-            else compute_two_line_font_px(tb_h)
+            else compute_three_line_metrics(tb_h)
         )
-        if is_dark != self._is_dark_taskbar or desired_font != self._effective_font_px:
+        if (
+            is_dark != self._is_dark_taskbar
+            or desired_font != self._effective_font_px
+            or desired_line_h != self._effective_line_h
+        ):
             self._is_dark_taskbar = is_dark
             self._apply_style(taskbar_height=tb_h)
 
         ratio = max(0.20, min(1.0, float(self._config.overlay_width_ratio)))
         preferred_w = max(220, int(tb_w * ratio))
-        h = max(32, tb_h - 4)
+        h = max(30, tb_h - 2)
         y = tb_y + (tb_h - h) // 2
 
         if free_span is not None:

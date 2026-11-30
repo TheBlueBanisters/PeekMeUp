@@ -77,7 +77,7 @@ class AppConfig:
     overlay_width_ratio: float = 1.0  # 1.0 = auto-fill full available free width on taskbar
     overlay_align: str = "right"  # adaptive right-side placement away from icons
     overlay_opacity: float = 0.85  # 0.4 ~ 1.0 (subtle low-key text)
-    font_size: int = 0  # 0 = auto-fit ~2 lines to current taskbar height across any DPI/resolution
+    font_size: int = 0  # 0 = auto-fit 3 compact lines to current taskbar height across any DPI/resolution
     scroll_step_px: int = 0  # 0 = auto-scale slow scroll step (~0.42 line height per tick)
     smooth_scroll_ms: int = 120  # animation duration in ms
 
