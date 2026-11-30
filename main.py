@@ -278,7 +278,7 @@ class PeekMeUpApp(QObject):
                 sub.addAction(act)
                 self._codex_actions[(model_name, effort)] = act
 
-        act_openai_cfg = QAction("OpenAI API 设置...", self)
+        act_openai_cfg = QAction("通用设置...", self)
         act_openai_cfg.triggered.connect(self.open_openai_settings)
         menu.addAction(act_openai_cfg)
 

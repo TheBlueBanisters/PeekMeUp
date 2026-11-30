@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -21,7 +22,7 @@ from config import AppConfig
 
 
 class OpenAIApiDialog(QDialog):
-    """Frameless macOS System-Settings-style dialog for OpenAI API Key / Base URL / Model."""
+    """Frameless macOS System-Settings-style general settings dialog (Display + OpenAI API)."""
 
     config_saved = pyqtSignal(object)
 
@@ -30,7 +31,7 @@ class OpenAIApiDialog(QDialog):
         self._config = config
         self._drag_offset: Optional[QPoint] = None
 
-        self.setWindowTitle("OpenAI API 设置")
+        self.setWindowTitle("PeekMeUp 通用设置")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
 
@@ -43,6 +44,7 @@ class OpenAIApiDialog(QDialog):
 
         font_px = int(round(13.5 * scale))
         label_px = int(round(12.5 * scale))
+        sec_px = int(round(11.5 * scale))
         title_px = int(round(16 * scale))
         sub_px = int(round(12 * scale))
         shadow_m = int(round(16 * scale))
@@ -52,7 +54,7 @@ class OpenAIApiDialog(QDialog):
         group_r = int(round(10 * scale))
         btn_r = int(round(8 * scale))
         close_sz = int(round(13 * scale))
-        row_h = int(round(42 * scale))
+        row_h = int(round(40 * scale))
 
         base_font = QFont("Noto Sans SC")
         base_font.setPixelSize(font_px)
@@ -91,6 +93,12 @@ class OpenAIApiDialog(QDialog):
                 font-family: "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
                 font-size: {sub_px}px;
             }}
+            QLabel#SectionLabel {{
+                color: #8E8E93;
+                font-family: "Noto Sans SC Medium", "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
+                font-size: {sec_px}px;
+                padding-left: {int(round(6 * scale))}px;
+            }}
             QFrame#InsetGroup {{
                 background-color: #26262A;
                 border: 1px solid #36363C;
@@ -106,7 +114,7 @@ class OpenAIApiDialog(QDialog):
                 font-family: "Noto Sans SC Medium", "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
                 font-size: {label_px}px;
             }}
-            QLineEdit {{
+            QLineEdit, QSpinBox {{
                 background-color: transparent;
                 border: none;
                 color: #F5F5F7;
@@ -114,6 +122,16 @@ class OpenAIApiDialog(QDialog):
                 font-size: {font_px}px;
                 padding: {int(round(4 * scale))}px {int(round(6 * scale))}px;
                 selection-background-color: #0A84FF;
+            }}
+            QSpinBox {{
+                background-color: #323238;
+                border-radius: {int(round(6 * scale))}px;
+                padding: {int(round(4 * scale))}px {int(round(8 * scale))}px;
+            }}
+            QSpinBox::up-button, QSpinBox::down-button {{
+                width: {int(round(18 * scale))}px;
+                border: none;
+                background: transparent;
             }}
             QPushButton#ToggleEyeBtn {{
                 background-color: #34343A;
@@ -170,11 +188,11 @@ class OpenAIApiDialog(QDialog):
 
         root = QVBoxLayout(card)
         root.setContentsMargins(pad_h, int(round(16 * scale)), pad_h, pad_v)
-        root.setSpacing(int(round(14 * scale)))
+        root.setSpacing(int(round(10 * scale)))
 
-        # macOS-style top header: traffic-light close dot left, title centered
+        # macOS-style top header
         header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
+        header.setContentsMargins(0, 0, 0, int(round(4 * scale)))
 
         close_dot = QPushButton("×", card)
         close_dot.setObjectName("CloseDotBtn")
@@ -187,32 +205,33 @@ class OpenAIApiDialog(QDialog):
         title_box.setContentsMargins(0, 0, 0, 0)
         title_box.setSpacing(int(round(2 * scale)))
 
-        title_lbl = QLabel("OpenAI API", card)
+        title_lbl = QLabel("通用设置", card)
         title_lbl.setObjectName("TitleLabel")
         title_lbl.setAlignment(Qt.AlignCenter)
         title_box.addWidget(title_lbl)
 
-        sub_lbl = QLabel("直连 OpenAI 兼容接口配置", card)
+        sub_lbl = QLabel("底栏排版与 OpenAI 接口配置", card)
         sub_lbl.setObjectName("SubLabel")
         sub_lbl.setAlignment(Qt.AlignCenter)
         title_box.addWidget(sub_lbl)
 
         header.addLayout(title_box)
         header.addStretch(1)
-        header.addSpacing(close_sz)  # visual balance with left dot
+        header.addSpacing(close_sz)
         root.addLayout(header)
 
-        # Apple Inset Grouped Form Container
-        group = QFrame(card)
-        group.setObjectName("InsetGroup")
-        g_layout = QVBoxLayout(group)
-        g_layout.setContentsMargins(int(round(14 * scale)), 0, int(round(12 * scale)), 0)
-        g_layout.setSpacing(0)
+        lbl_w = int(round(84 * scale))
 
-        lbl_w = int(round(82 * scale))
+        def _make_group() -> tuple[QFrame, QVBoxLayout]:
+            g = QFrame(card)
+            g.setObjectName("InsetGroup")
+            gl = QVBoxLayout(g)
+            gl.setContentsMargins(int(round(14 * scale)), 0, int(round(12 * scale)), 0)
+            gl.setSpacing(0)
+            return g, gl
 
-        def _make_row(label_text: str, widget: QWidget, extra: Optional[QWidget] = None) -> QWidget:
-            row_w = QWidget(group)
+        def _make_row(parent_group: QFrame, label_text: str, widget: QWidget, extra: Optional[QWidget] = None) -> QWidget:
+            row_w = QWidget(parent_group)
             row_w.setFixedHeight(row_h)
             rl = QHBoxLayout(row_w)
             rl.setContentsMargins(0, 0, 0, 0)
@@ -228,39 +247,70 @@ class OpenAIApiDialog(QDialog):
                 rl.addWidget(extra)
             return row_w
 
-        def _divider() -> QFrame:
-            d = QFrame(group)
+        def _divider(parent_group: QFrame) -> QFrame:
+            d = QFrame(parent_group)
             d.setObjectName("RowDivider")
             return d
 
-        self._api_key = QLineEdit(group)
+        # --- Section 1: Display & Typography ---
+        sec1 = QLabel("底栏显示（0 为按屏幕自动适配 3 行）", card)
+        sec1.setObjectName("SectionLabel")
+        root.addWidget(sec1)
+
+        disp_group, disp_layout = _make_group()
+
+        self._font_spin = QSpinBox(disp_group)
+        self._font_spin.setRange(0, 32)
+        self._font_spin.setSpecialValueText("自动")
+        self._font_spin.setSuffix(" px")
+        self._font_spin.setValue(max(0, int(config.font_size)))
+
+        self._line_spin = QSpinBox(disp_group)
+        self._line_spin.setRange(0, 48)
+        self._line_spin.setSpecialValueText("自动")
+        self._line_spin.setSuffix(" px")
+        self._line_spin.setValue(max(0, int(config.line_height_px)))
+
+        disp_layout.addWidget(_make_row(disp_group, "字体大小", self._font_spin))
+        disp_layout.addWidget(_divider(disp_group))
+        disp_layout.addWidget(_make_row(disp_group, "行高间距", self._line_spin))
+        root.addWidget(disp_group)
+
+        # --- Section 2: OpenAI API ---
+        sec2 = QLabel("OpenAI API", card)
+        sec2.setObjectName("SectionLabel")
+        root.addWidget(sec2)
+
+        api_group, api_layout = _make_group()
+
+        self._api_key = QLineEdit(api_group)
         self._api_key.setEchoMode(QLineEdit.Password)
         self._api_key.setPlaceholderText("sk-...")
         self._api_key.setText(config.openai_api_key)
 
-        self._eye_btn = QPushButton("显示", group)
+        self._eye_btn = QPushButton("显示", api_group)
         self._eye_btn.setObjectName("ToggleEyeBtn")
         self._eye_btn.setCheckable(True)
         self._eye_btn.toggled.connect(self._toggle_key_visibility)
 
-        self._base_url = QLineEdit(group)
+        self._base_url = QLineEdit(api_group)
         self._base_url.setPlaceholderText("https://api.openai.com/v1")
         self._base_url.setText(config.openai_base_url)
 
-        self._model = QLineEdit(group)
+        self._model = QLineEdit(api_group)
         self._model.setPlaceholderText("gpt-4o-mini")
         self._model.setText(config.openai_model)
 
-        g_layout.addWidget(_make_row("API Key", self._api_key, self._eye_btn))
-        g_layout.addWidget(_divider())
-        g_layout.addWidget(_make_row("Base URL", self._base_url))
-        g_layout.addWidget(_divider())
-        g_layout.addWidget(_make_row("Model", self._model))
-        root.addWidget(group)
+        api_layout.addWidget(_make_row(api_group, "API Key", self._api_key, self._eye_btn))
+        api_layout.addWidget(_divider(api_group))
+        api_layout.addWidget(_make_row(api_group, "Base URL", self._base_url))
+        api_layout.addWidget(_divider(api_group))
+        api_layout.addWidget(_make_row(api_group, "Model", self._model))
+        root.addWidget(api_group)
 
         # Bottom action buttons
         btn_row = QHBoxLayout()
-        btn_row.setContentsMargins(0, int(round(2 * scale)), 0, 0)
+        btn_row.setContentsMargins(0, int(round(6 * scale)), 0, 0)
         btn_row.setSpacing(int(round(10 * scale)))
         btn_row.addStretch(1)
 
@@ -298,6 +348,8 @@ class OpenAIApiDialog(QDialog):
     def _on_save(self) -> None:
         updated = replace(
             self._config,
+            font_size=self._font_spin.value(),
+            line_height_px=self._line_spin.value(),
             openai_api_key=self._api_key.text().strip(),
             openai_base_url=self._base_url.text().strip() or "https://api.openai.com/v1",
             openai_model=self._model.text().strip() or "gpt-4o-mini",
@@ -306,4 +358,3 @@ class OpenAIApiDialog(QDialog):
         self._config = updated
         self.config_saved.emit(updated)
         self.accept()
-

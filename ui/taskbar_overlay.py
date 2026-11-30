@@ -308,9 +308,14 @@ class TaskbarOverlay(QWidget):
         auto_font, auto_line_h = compute_three_line_metrics(taskbar_height)
         if int(self._config.font_size) > 0:
             font_size = max(9, min(32, int(self._config.font_size)))
-            line_h = max(font_size + 2, int(round(font_size * 1.24)))
         else:
             font_size = auto_font
+
+        if int(self._config.line_height_px) > 0:
+            line_h = max(10, min(48, int(self._config.line_height_px)))
+        elif int(self._config.font_size) > 0:
+            line_h = max(font_size + 2, int(round(font_size * 1.24)))
+        else:
             line_h = auto_line_h
 
         self._effective_font_px = font_size
@@ -526,11 +531,18 @@ class TaskbarOverlay(QWidget):
 
         self._last_win_sig = get_visible_taskbar_window_signature()
 
-        desired_font, desired_line_h = (
-            (max(9, min(32, int(self._config.font_size))), max(11, int(round(int(self._config.font_size) * 1.24))))
+        auto_font, auto_line_h = compute_three_line_metrics(tb_h)
+        desired_font = (
+            max(9, min(32, int(self._config.font_size)))
             if int(self._config.font_size) > 0
-            else compute_three_line_metrics(tb_h)
+            else auto_font
         )
+        if int(self._config.line_height_px) > 0:
+            desired_line_h = max(10, min(48, int(self._config.line_height_px)))
+        elif int(self._config.font_size) > 0:
+            desired_line_h = max(desired_font + 2, int(round(desired_font * 1.24)))
+        else:
+            desired_line_h = auto_line_h
         if (
             is_dark != self._is_dark_taskbar
             or desired_font != self._effective_font_px
