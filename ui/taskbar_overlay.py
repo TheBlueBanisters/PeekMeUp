@@ -5,7 +5,16 @@ from typing import Optional, Tuple
 
 from PIL import Image
 from PyQt5.QtCore import QBuffer, QEasingCurve, QIODevice, QPropertyAnimation, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QGuiApplication, QPainter, QTextBlockFormat, QTextCursor, QWheelEvent
+from PyQt5.QtGui import (
+    QColor,
+    QFont,
+    QGuiApplication,
+    QMouseEvent,
+    QPainter,
+    QTextBlockFormat,
+    QTextCursor,
+    QWheelEvent,
+)
 from PyQt5.QtWidgets import (
     QFrame,
     QTextBrowser,
@@ -30,20 +39,61 @@ WM_POINTERWHEEL = 0x024E
 
 
 class _PassiveTextBrowser(QTextBrowser):
-    """Read-only transparent text view that forwards wheel events to slow-scroll."""
+    """
+    Read-only transparent text view supporting:
+    - Drag-select text -> auto-copy selected text to clipboard on mouse release.
+    - Double-click anywhere -> hide overlay (same as Space+Q).
+    - Precision touchpad & mouse wheel slow scrolling.
+    """
+
+    double_clicked = pyqtSignal()
 
     def __init__(self, on_wheel, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._on_wheel = on_wheel
+        self._just_double_clicked = False
         self.setReadOnly(True)
         self.setOpenExternalLinks(False)
         self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFocusPolicy(Qt.NoFocus)
-        self.setTextInteractionFlags(Qt.NoTextInteraction)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.viewport().setAutoFillBackground(False)
         self.document().setDocumentMargin(0.5)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.LeftButton:
+            self._just_double_clicked = True
+            # Clear any selection so double-click hides cleanly without overwriting clipboard
+            cursor = self.textCursor()
+            cursor.clearSelection()
+            self.setTextCursor(cursor)
+            self.double_clicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        super().mouseReleaseEvent(event)
+        if event.button() != Qt.LeftButton:
+            return
+        if self._just_double_clicked:
+            self._just_double_clicked = False
+            return
+        selected = self.textCursor().selectedText()
+        if selected:
+            # QTextCursor uses U+2029 (paragraph separator) for newlines
+            clean_selected = selected.replace("\u2029", "\n").strip()
+            if clean_selected:
+                QGuiApplication.clipboard().setText(clean_selected)
+                QTimer.singleShot(220, self._clear_selection)
+
+    def _clear_selection(self) -> None:
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            cursor.clearSelection()
+            self.setTextCursor(cursor)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         # Support both precision touchpad pixelDelta and standard angleDelta
@@ -210,6 +260,7 @@ class TaskbarOverlay(QWidget):
     """
 
     geometry_updated = pyqtSignal(object)  # emits TaskbarRect (physical pixels) of this overlay
+    hide_requested = pyqtSignal()  # emitted on double-click to hide (same as Space+Q)
 
     def __init__(self, config: AppConfig, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -275,6 +326,7 @@ class TaskbarOverlay(QWidget):
         outer.setSpacing(0)
 
         self._text_view = _PassiveTextBrowser(self.scroll_by_wheel_delta, self)
+        self._text_view.double_clicked.connect(self.hide_requested.emit)
         outer.addWidget(self._text_view)
 
     def _apply_compact_block_format(self) -> None:
@@ -344,6 +396,8 @@ class TaskbarOverlay(QWidget):
                 background: transparent;
                 border: none;
                 color: {text_color};
+                selection-background-color: rgba(10, 132, 255, 145);
+                selection-color: #FFFFFF;
                 font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
                 font-size: {font_size}px;
                 padding: 0px;

@@ -183,6 +183,7 @@ class PeekMeUpApp(QObject):
 
         # Core UI: Taskbar overlay
         self._overlay = TaskbarOverlay(self._config)
+        self._overlay.hide_requested.connect(self.toggle_overlay)
 
         # Low-level mouse wheel watcher for slow scrolling over the taskbar
         self._wheel_watcher = TaskbarWheelWatcher(self)
