@@ -41,9 +41,15 @@ class _PassiveTextBrowser(QTextBrowser):
         self.document().setDocumentMargin(1.0)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        delta = event.angleDelta().y()
-        if delta != 0:
-            self._on_wheel(delta)
+        # Support both precision touchpad pixelDelta and standard angleDelta
+        pix_y = event.pixelDelta().y()
+        ang_y = event.angleDelta().y()
+        if pix_y != 0:
+            # Convert pixelDelta to fractional wheel delta scale
+            self._on_wheel(int(pix_y * 3))
+            event.accept()
+        elif ang_y != 0:
+            self._on_wheel(ang_y)
             event.accept()
         else:
             event.ignore()
@@ -303,7 +309,7 @@ class TaskbarOverlay(QWidget):
         self.setStyleSheet(
             f"""
             QWidget {{
-                background: transparent;
+                background-color: rgba(0, 0, 0, 1);
             }}
             QTextBrowser {{
                 background: transparent;
@@ -333,10 +339,25 @@ class TaskbarOverlay(QWidget):
         sb.setValue(0)
         self._target_scroll = 0.0
 
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        pix_y = event.pixelDelta().y()
+        ang_y = event.angleDelta().y()
+        if pix_y != 0:
+            self.scroll_by_wheel_delta(int(pix_y * 3))
+            event.accept()
+        elif ang_y != 0:
+            self.scroll_by_wheel_delta(ang_y)
+            event.accept()
+        else:
+            event.ignore()
+
     def scroll_by_wheel_delta(self, delta: int) -> None:
         """
-        Very slow, smooth scrolling driven by mouse wheel delta (120 per standard notch).
-        Positive delta scrolls up; negative delta scrolls down.
+        Very slow, smooth scrolling driven by:
+        - Precision touchpad two-finger swipe (high-frequency small deltas, |delta| < 120):
+          accumulates fractional pixels directly without restarting animations (zero stall).
+        - Discrete mouse wheel notches & W/S/Up/Down keys (|delta| >= 120):
+          uses smooth OutCubic animation for jitter-free reading.
         """
         if not self.isVisible():
             return
@@ -347,6 +368,18 @@ class TaskbarOverlay(QWidget):
         step_px = max(2, self._effective_scroll_px)
         pixel_shift = -(delta / 120.0) * step_px
 
+        # Precision touchpad: high-frequency fractional events -> direct float accumulation
+        if abs(delta) < 120:
+            if self._scroll_anim.state() == QPropertyAnimation.Running:
+                self._scroll_anim.stop()
+                self._target_scroll = float(sb.value())
+            self._target_scroll = max(
+                0.0, min(float(sb.maximum()), self._target_scroll + pixel_shift)
+            )
+            sb.setValue(int(round(self._target_scroll)))
+            return
+
+        # Discrete mouse wheel / keyboard step -> smooth slow animation
         if self._scroll_anim.state() != QPropertyAnimation.Running:
             self._target_scroll = float(sb.value())
 

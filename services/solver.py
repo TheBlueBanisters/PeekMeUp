@@ -24,17 +24,30 @@ FIXED_API_OUTPUT = (
 
 
 def _clean_plain_text(text: str) -> str:
-    """Strip markdown clutter and compact unnecessary line breaks for thin taskbar reading."""
+    """
+    Strip markdown clutter and format for thin taskbar reading:
+    - Each language section (【中文】/【英文】) starts on a new line.
+    - When multiple questions exist, each question gets its own line (每题结束一换).
+    - Within a single question, answer + explanation stay compact on one line.
+    """
     # Convert markdown links [label](url) -> label
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     # Remove bold/italic/code/heading markers
     text = text.replace("**", "").replace("__", "").replace("`", "")
+
+    # Ensure inline 【中文】/【英文】 markers always start a new line
+    text = re.sub(r"\s*(【中文】|【英文】)\s*", r"\n\1\n", text)
+    # Ensure inline question numbers (e.g. " 2. " / " 第2题" / " Q2.") split onto new lines
+    text = re.sub(
+        r"(?<=[。！？；\.\!\?\;])\s+(?=(?:第\s*\d+\s*题|Q\d+[\.:\s]|题\s*\d+|\d+[\.、\)）]\s*))",
+        "\n",
+        text,
+    )
+
     raw_lines = [re.sub(r"^#+\s*", "", line).strip() for line in text.splitlines() if line.strip()]
     if not raw_lines:
         return ""
 
-    # Only keep line breaks before section headers (【中文】/【英文】) or explicit question numbers
-    # so each question's answer + explanation flows compactly without wasting vertical space.
     break_pattern = re.compile(
         r"^(【中文】|【英文】|第\s*\d+\s*题|Q\d+[\.:\s]|题\s*\d+|\d+[\.、\)）]\s*)"
     )
@@ -43,8 +56,7 @@ def _clean_plain_text(text: str) -> str:
         if not merged or break_pattern.match(line):
             merged.append(line)
         else:
-            sep = " " if re.search(r"[A-Za-z0-9]$", merged[-1]) and re.match(r"^[A-Za-z0-9]", line) else " "
-            merged[-1] = f"{merged[-1]}{sep}{line}"
+            merged[-1] = f"{merged[-1]} {line}"
     return "\n".join(merged).strip()
 
 
