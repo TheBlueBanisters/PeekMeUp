@@ -485,7 +485,10 @@ class TaskbarOverlay(QWidget):
         font.setPixelSize(font_size)
         self._text_view.setFont(font)
 
-        if self._is_dark_taskbar:
+        gray = int(self._config.text_gray_level)
+        if 0 <= gray <= 255:
+            text_color = f"rgba({gray}, {gray}, {gray}, {text_alpha})"
+        elif self._is_dark_taskbar:
             text_color = f"rgba(148, 156, 168, {text_alpha})"
         else:
             text_color = f"rgba(82, 88, 98, {text_alpha})"

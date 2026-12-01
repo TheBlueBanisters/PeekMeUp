@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -242,6 +243,24 @@ class OpenAIApiDialog(QDialog):
                 background-color: #34343A;
                 color: #F5F5F7;
             }}
+            QSlider#GraySlider::groove:horizontal {{
+                height: {int(round(8 * scale))}px;
+                border-radius: {int(round(4 * scale))}px;
+                border: 1px solid #484852;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #000000, stop:0.5 #808080, stop:1 #FFFFFF);
+            }}
+            QSlider#GraySlider::handle:horizontal {{
+                width: {int(round(16 * scale))}px;
+                height: {int(round(16 * scale))}px;
+                margin: -{int(round(5 * scale))}px 0px;
+                border-radius: {int(round(8 * scale))}px;
+                background-color: #F5F5F7;
+                border: 2px solid #2C2C32;
+            }}
+            QSlider#GraySlider::handle:horizontal:hover {{
+                background-color: #FFFFFF;
+                border-color: #0A84FF;
+            }}
             QLineEdit {{
                 background-color: transparent;
                 border: none;
@@ -401,9 +420,39 @@ class OpenAIApiDialog(QDialog):
         self._font_stepper.value_changed.connect(self._emit_live_preview)
         self._line_stepper.value_changed.connect(self._emit_live_preview)
 
+        # Grayscale color slider (pure black 0 -> pure white 255, with Auto reset)
+        self._gray_level: int = int(config.text_gray_level)
+        color_widget = QWidget(disp_group)
+        color_lay = QHBoxLayout(color_widget)
+        color_lay.setContentsMargins(0, 0, 0, 0)
+        color_lay.setSpacing(int(round(8 * scale)))
+
+        self._color_reset_btn = QPushButton("自动", color_widget)
+        self._color_reset_btn.setObjectName("StepperResetBtn")
+        self._color_reset_btn.setFixedHeight(int(round(24 * scale)))
+        self._color_reset_btn.clicked.connect(self._reset_gray_auto)
+        color_lay.addWidget(self._color_reset_btn)
+
+        self._gray_slider = QSlider(Qt.Horizontal, color_widget)
+        self._gray_slider.setObjectName("GraySlider")
+        self._gray_slider.setRange(0, 255)
+        self._gray_slider.setValue(
+            self._gray_level if 0 <= self._gray_level <= 255 else 150
+        )
+        self._gray_slider.valueChanged.connect(self._on_gray_slider_changed)
+        color_lay.addWidget(self._gray_slider, stretch=1)
+
+        swatch_sz = int(round(16 * scale))
+        self._color_swatch = QLabel(color_widget)
+        self._color_swatch.setFixedSize(swatch_sz, swatch_sz)
+        color_lay.addWidget(self._color_swatch)
+        self._refresh_color_swatch(swatch_sz)
+
         disp_layout.addWidget(_make_row(disp_group, "字体大小", self._font_stepper))
         disp_layout.addWidget(_divider(disp_group))
         disp_layout.addWidget(_make_row(disp_group, "行高间距", self._line_stepper))
+        disp_layout.addWidget(_divider(disp_group))
+        disp_layout.addWidget(_make_row(disp_group, "文字色轴", color_widget))
         root.addWidget(disp_group)
 
         # --- Section 2: OpenAI API ---
@@ -471,11 +520,41 @@ class OpenAIApiDialog(QDialog):
         self._drag_offset = None
         super().mouseReleaseEvent(event)
 
+    def _refresh_color_swatch(self, swatch_sz: Optional[int] = None) -> None:
+        sz = swatch_sz or self._color_swatch.width()
+        r = sz // 2
+        if 0 <= self._gray_level <= 255:
+            v = self._gray_level
+            self._color_swatch.setStyleSheet(
+                f"background-color: rgb({v},{v},{v}); border: 1px solid #5A5A64; border-radius: {r}px;"
+            )
+            self._color_reset_btn.setVisible(True)
+        else:
+            self._color_swatch.setStyleSheet(
+                f"background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #1C1C1E,stop:1 #F5F5F7); "
+                f"border: 1px solid #5A5A64; border-radius: {r}px;"
+            )
+            self._color_reset_btn.setVisible(False)
+
+    def _on_gray_slider_changed(self, value: int) -> None:
+        self._gray_level = int(value)
+        self._refresh_color_swatch()
+        self._emit_live_preview(0)
+
+    def _reset_gray_auto(self) -> None:
+        self._gray_level = -1
+        self._gray_slider.blockSignals(True)
+        self._gray_slider.setValue(150)
+        self._gray_slider.blockSignals(False)
+        self._refresh_color_swatch()
+        self._emit_live_preview(0)
+
     def _emit_live_preview(self, _val: int) -> None:
         preview = replace(
             self._config,
             font_size=self._font_stepper.value(),
             line_height_px=self._line_stepper.value(),
+            text_gray_level=self._gray_level,
         )
         self.preview_changed.emit(preview)
 
@@ -488,6 +567,7 @@ class OpenAIApiDialog(QDialog):
             self._config,
             font_size=self._font_stepper.value(),
             line_height_px=self._line_stepper.value(),
+            text_gray_level=self._gray_level,
             openai_api_key=self._api_key.text().strip(),
             openai_base_url=self._base_url.text().strip() or "https://api.openai.com/v1",
             openai_model=self._model.text().strip() or "gpt-4o-mini",
