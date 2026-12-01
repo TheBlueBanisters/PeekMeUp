@@ -546,9 +546,13 @@ class TaskbarOverlay(QWidget):
         self._reset_scroll()
         self.show_on_taskbar()
 
-    def show_result(self, text: str, is_error: bool = False) -> None:
+    def set_result_text(self, text: str, is_error: bool = False) -> None:
+        """Update displayed text and reset scroll without changing visibility."""
         self._set_compact_text(text)
         self._reset_scroll()
+
+    def show_result(self, text: str, is_error: bool = False) -> None:
+        self.set_result_text(text, is_error=is_error)
         self.show_on_taskbar()
 
     def _reset_scroll(self) -> None:

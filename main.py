@@ -535,14 +535,18 @@ class PeekMeUpApp(QObject):
         # Ignore stale responses if a newer search was triggered in the meantime
         if seq != self._request_seq:
             return
-        if result.error:
-            self._overlay.show_result(result.error, is_error=True)
+        text = result.error if result.error else result.answer
+        is_error = bool(result.error)
+        if self._overlay.isVisible():
+            self._overlay.show_result(text, is_error=is_error)
+            self._wheel_watcher.set_active(True)
+            self._space_watcher.set_hover_scroll_target(
+                True, self._overlay.get_overlay_physical_rect()
+            )
         else:
-            self._overlay.show_result(result.answer, is_error=False)
-        self._wheel_watcher.set_active(True)
-        self._space_watcher.set_hover_scroll_target(
-            True, self._overlay.get_overlay_physical_rect()
-        )
+            # Respect user's Space+Q / double-click hide while waiting;
+            # silently stage the answer so it appears immediately on next unhide.
+            self._overlay.set_result_text(text, is_error=is_error)
 
     def open_prompt_file(self) -> None:
         path = ensure_prompt_file()
