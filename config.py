@@ -4,7 +4,7 @@ import json
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 
 def _app_dir() -> Path:
@@ -68,12 +68,15 @@ DEFAULT_SYSTEM_PROMPT = (
 
 @dataclass
 class AppConfig:
-    # Space-chord hotkeys (hold Space briefly + Q / W / E)
+    # Space-chord hotkeys (hold Space briefly + Q / W / E / R / T)
     hotkey_toggle: str = "Space+Q"
     hotkey_fullscreen: str = "Space+W"
     hotkey_region: str = "Space+E"
+    hotkey_custom_pos: str = "Space+R"
+    hotkey_reset_pos: str = "Space+T"
 
     # Taskbar overlay appearance & behavior
+    custom_overlay_rect: Optional[List[int]] = None  # [x, y, w, h] when floating; None = taskbar mode
     overlay_width_ratio: float = 1.0  # 1.0 = auto-fill full available free width on taskbar
     overlay_align: str = "right"  # adaptive right-side placement away from icons
     overlay_opacity: float = 0.85  # 0.4 ~ 1.0 (subtle low-key text)

@@ -664,17 +664,102 @@ class TaskbarOverlay(QWidget):
             int(round((geo.top() + geo.height()) * dpr)),
         )
 
+    def get_active_wheel_physical_rect(self) -> Optional[TaskbarRect]:
+        """Return the physical rect where mouse wheel scrolling should be captured."""
+        if self._has_custom_rect():
+            return self.get_overlay_physical_rect()
+        return self.get_current_taskbar_physical_rect()
+
+    def _has_custom_rect(self) -> bool:
+        r = self._config.custom_overlay_rect
+        return isinstance(r, list) and len(r) == 4 and r[2] >= 48 and r[3] >= 24
+
+    def _sample_region_is_dark(self, x: int, y: int, w: int, h: int) -> bool:
+        """Sample median luminance behind a custom floating rect to pick readable text color."""
+        screen = QGuiApplication.primaryScreen()
+        if screen is None or w <= 0 or h <= 0:
+            return True
+        pm = screen.grabWindow(0, x, y, w, h)
+        if pm.isNull():
+            return True
+        buf = QBuffer()
+        buf.open(QIODevice.WriteOnly)
+        pm.save(buf, "BMP")
+        raw = bytes(buf.data())
+        buf.close()
+        try:
+            img = Image.open(BytesIO(raw)).convert("RGB")
+            small = img.resize((24, 12))
+            pixels = list(small.getdata())
+            lums = sorted(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pixels)
+            return lums[len(lums) // 2] < 135
+        except Exception:
+            return True
+
     def sync_to_taskbar(self, live_rescan: bool = False) -> None:
         """
-        Adaptively place this transparent text overlay inside the empty region
-        of the Windows taskbar (to the right of existing app icons, before the system tray).
-        Uses zero-flicker Windows UI Automation as primary icon detector so newly opened
-        taskbar icons are dodged immediately without hiding or flickering the text.
+        Place this transparent text overlay either at the user's custom floating rect
+        (Space+R) or adaptively inside the widest empty region of the Windows taskbar.
         """
         box = self._get_taskbar_logical_box()
         if box is None:
             return
         tb_x, tb_y, tb_w, tb_h = box
+
+        # --- Custom Floating Position Mode (Space+R) ---
+        if self._has_custom_rect():
+            screen = QGuiApplication.primaryScreen()
+            geo = screen.geometry() if screen is not None else None
+            cx, cy, cw, ch = [int(v) for v in self._config.custom_overlay_rect]  # type: ignore[union-attr]
+            if geo is not None:
+                cw = max(80, min(cw, geo.width()))
+                ch = max(28, min(ch, geo.height()))
+                cx = max(geo.left(), min(cx, geo.right() - cw + 1))
+                cy = max(geo.top(), min(cy, geo.bottom() - ch + 1))
+
+            is_dark = self._is_dark_taskbar
+            if not live_rescan:
+                is_dark = self._sample_region_is_dark(cx, cy, cw, ch)
+
+            auto_font, auto_line_h = compute_three_line_metrics(tb_h)
+            desired_font = (
+                max(9, min(32, int(self._config.font_size)))
+                if int(self._config.font_size) > 0
+                else auto_font
+            )
+            if int(self._config.line_height_px) > 0:
+                desired_line_h = max(10, min(48, int(self._config.line_height_px)))
+            elif int(self._config.font_size) > 0:
+                desired_line_h = max(desired_font + 2, int(round(desired_font * 1.24)))
+            else:
+                desired_line_h = auto_line_h
+
+            if (
+                is_dark != self._is_dark_taskbar
+                or desired_font != self._effective_font_px
+                or desired_line_h != self._effective_line_h
+            ):
+                self._is_dark_taskbar = is_dark
+                self._apply_style(taskbar_height=tb_h)
+
+            if (
+                abs(self.x() - cx) > 1
+                or abs(self.y() - cy) > 1
+                or abs(self.width() - cw) > 1
+                or abs(self.height() - ch) > 1
+            ):
+                self.setFixedSize(cw, ch)
+                self.move(cx, cy)
+
+            self._adapt_timer.stop()
+            self.geometry_updated.emit(self.get_overlay_physical_rect())
+
+            hwnd = int(self.winId())
+            make_taskbar_overlay_window(hwnd)
+            raise_above_taskbar(hwnd)
+            return
+
+        # --- Taskbar Adaptive Mode (Default / Space+T Reset) ---
 
         pad = max(8, int(round(tb_h * 0.20)))
         free_span = get_taskbar_free_span_uia(tb_w, pad=pad)
@@ -765,7 +850,7 @@ class TaskbarOverlay(QWidget):
         raise_above_taskbar(hwnd)
         if not self._pin_timer.isActive():
             self._pin_timer.start()
-        if not self._adapt_timer.isActive():
+        if not self._has_custom_rect() and not self._adapt_timer.isActive():
             self._adapt_timer.start()
 
     def hide_overlay(self) -> None:
@@ -780,7 +865,7 @@ class TaskbarOverlay(QWidget):
         raise_above_taskbar(int(self.winId()))
 
     def _adaptive_relayout(self) -> None:
-        if not self.isVisible():
+        if not self.isVisible() or self._has_custom_rect():
             self._adapt_timer.stop()
             return
         # UIA query is zero-flicker and ~3ms, so poll directly to catch newly opened,

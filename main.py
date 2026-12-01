@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
-from PyQt5.QtCore import QObject, Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import QObject, QRect, Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt5.QtWidgets import QAction, QActionGroup, QApplication, QMenu, QSystemTrayIcon
 
@@ -29,6 +29,8 @@ from win32_utils import (
 HOTKEY_ID_FULLSCREEN = 1001
 HOTKEY_ID_REGION = 1002
 HOTKEY_ID_TOGGLE = 1003
+HOTKEY_ID_CUSTOM_POS = 1004
+HOTKEY_ID_RESET_POS = 1005
 
 
 def _resource_path(rel_path: str) -> Path:
@@ -185,10 +187,10 @@ class PeekMeUpApp(QObject):
         self._overlay = TaskbarOverlay(self._config)
         self._overlay.hide_requested.connect(self.toggle_overlay)
 
-        # Low-level mouse wheel watcher for slow scrolling over the taskbar
+        # Low-level mouse wheel watcher for slow scrolling over the taskbar / custom floating rect
         self._wheel_watcher = TaskbarWheelWatcher(self)
         self._wheel_watcher.set_taskbar_rect(
-            self._overlay.get_current_taskbar_physical_rect()
+            self._overlay.get_active_wheel_physical_rect()
         )
         self._wheel_watcher.wheel_scrolled.connect(self._overlay.scroll_by_wheel_delta)
         self._wheel_watcher.start()
@@ -202,6 +204,8 @@ class PeekMeUpApp(QObject):
             HOTKEY_ID_FULLSCREEN: self.trigger_fullscreen_search,
             HOTKEY_ID_REGION: self.trigger_region_search,
             HOTKEY_ID_TOGGLE: self.toggle_overlay,
+            HOTKEY_ID_CUSTOM_POS: self.trigger_custom_position,
+            HOTKEY_ID_RESET_POS: self.reset_overlay_position,
         }
         self._space_watcher = SpaceChordWatcher(hold_threshold_sec=0.14, parent=self)
         self._space_watcher.chord_triggered.connect(self._on_space_chord)
@@ -329,6 +333,9 @@ class PeekMeUpApp(QObject):
 
     def _on_overlay_geometry_updated(self, rect) -> None:
         self._space_watcher.set_hover_scroll_target(self._overlay.isVisible(), rect)
+        self._wheel_watcher.set_taskbar_rect(
+            self._overlay.get_active_wheel_physical_rect()
+        )
 
     def _on_space_chord(self, hotkey_id: int) -> None:
         cb = self._chord_callbacks.get(hotkey_id)
@@ -344,6 +351,8 @@ class PeekMeUpApp(QObject):
             (HOTKEY_ID_FULLSCREEN, self._config.hotkey_fullscreen, self.trigger_fullscreen_search),
             (HOTKEY_ID_REGION, self._config.hotkey_region, self.trigger_region_search),
             (HOTKEY_ID_TOGGLE, self._config.hotkey_toggle, self.toggle_overlay),
+            (HOTKEY_ID_CUSTOM_POS, self._config.hotkey_custom_pos, self.trigger_custom_position),
+            (HOTKEY_ID_RESET_POS, self._config.hotkey_reset_pos, self.reset_overlay_position),
         ]
 
         for hid, shortcut, cb in items:
@@ -382,7 +391,7 @@ class PeekMeUpApp(QObject):
         )
         self._overlay.show_result(welcome)
         self._wheel_watcher.set_taskbar_rect(
-            self._overlay.get_current_taskbar_physical_rect()
+            self._overlay.get_active_wheel_physical_rect()
         )
         self._wheel_watcher.set_active(True)
         self._space_watcher.set_hover_scroll_target(
@@ -393,7 +402,7 @@ class PeekMeUpApp(QObject):
         if visible:
             self._overlay.show_on_taskbar()
             self._wheel_watcher.set_taskbar_rect(
-                self._overlay.get_current_taskbar_physical_rect()
+                self._overlay.get_active_wheel_physical_rect()
             )
             self._wheel_watcher.set_active(True)
             self._space_watcher.set_hover_scroll_target(
@@ -455,6 +464,43 @@ class PeekMeUpApp(QObject):
         self._selector = None
         if self._was_visible_before_capture:
             self._set_overlay_visible(True)
+
+    def trigger_custom_position(self) -> None:
+        """Space+R: let user drag a custom floating display area anywhere on screen."""
+        if self._selector is not None:
+            return
+        self._was_visible_before_capture = self._overlay.isVisible()
+        if self._was_visible_before_capture:
+            self._set_overlay_visible(False)
+        QTimer.singleShot(50, self._open_position_selector)
+
+    def _open_position_selector(self) -> None:
+        selector = RegionSelector(rect_only=True)
+        self._selector = selector
+        selector.rect_selected.connect(self._on_custom_position_selected)
+        selector.cancelled.connect(self._on_region_cancelled)
+        selector.showFullScreen()
+        selector.activateWindow()
+        selector.raise_()
+
+    def _on_custom_position_selected(self, rect: QRect) -> None:
+        self._selector = None
+        self._config.custom_overlay_rect = [
+            rect.x(),
+            rect.y(),
+            rect.width(),
+            rect.height(),
+        ]
+        self._config.save()
+        self._overlay.apply_config(self._config)
+        self._set_overlay_visible(True)
+
+    def reset_overlay_position(self) -> None:
+        """Space+T: reset display position back to the Windows taskbar."""
+        self._config.custom_overlay_rect = None
+        self._config.save()
+        self._overlay.apply_config(self._config)
+        self._set_overlay_visible(True)
 
     def _start_solve(self, image_bytes: bytes, mode_label: str) -> None:
         self._request_seq += 1

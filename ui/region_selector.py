@@ -60,19 +60,30 @@ def _create_dark_gray_cursor() -> QCursor:
 
 class RegionSelector(QWidget):
     """
-    Discreet fullscreen region selector for 框选搜题:
+    Discreet fullscreen region selector for 框选搜题 or 自定义悬浮位置:
     - No full-screen dim mask and no banner.
     - Only turns the cursor dark gray when active, with a very subtle hairline box while dragging.
     - Right-click or Esc cancels cleanly.
     """
 
     region_selected = pyqtSignal(bytes)
+    rect_selected = pyqtSignal(QRect)
     cancelled = pyqtSignal()
 
-    def __init__(self, screenshot: QPixmap, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        screenshot: Optional[QPixmap] = None,
+        rect_only: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
-        self._screenshot = screenshot
-        self._dpr = screenshot.devicePixelRatio() if screenshot.devicePixelRatio() > 0 else 1.0
+        self._screenshot = screenshot or QPixmap()
+        self._rect_only = rect_only
+        self._dpr = (
+            self._screenshot.devicePixelRatio()
+            if (not self._screenshot.isNull() and self._screenshot.devicePixelRatio() > 0)
+            else 1.0
+        )
         self._start_pos: Optional[QPoint] = None
         self._current_pos: Optional[QPoint] = None
         self._dragging = False
@@ -132,8 +143,15 @@ class RegionSelector(QWidget):
         self._current_pos = event.pos()
         sel = self._selection_rect()
 
-        if sel.width() < 8 or sel.height() < 8:
+        min_w, min_h = (48, 24) if self._rect_only else (8, 8)
+        if sel.width() < min_w or sel.height() < min_h:
             self._cancel()
+            return
+
+        if self._rect_only:
+            global_rect = QRect(self.mapToGlobal(sel.topLeft()), sel.size())
+            self.close()
+            self.rect_selected.emit(global_rect)
             return
 
         src_rect = QRect(
