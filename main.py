@@ -206,6 +206,8 @@ class PeekMeUpApp(QObject):
         self._space_watcher = SpaceChordWatcher(hold_threshold_sec=0.14, parent=self)
         self._space_watcher.chord_triggered.connect(self._on_space_chord)
         self._space_watcher.scroll_key_pressed.connect(self._overlay.scroll_by_wheel_delta)
+        self._space_watcher.copy_key_pressed.connect(self._overlay.copy_selection)
+        self._overlay.selection_changed.connect(self._space_watcher.set_copy_available)
         self._overlay.geometry_updated.connect(self._on_overlay_geometry_updated)
         self._space_watcher.start()
 

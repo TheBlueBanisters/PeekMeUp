@@ -47,7 +47,10 @@
 | `Space + W` | 🖥️ 全屏搜题 |
 | `Space + E` | ✂️ 框选搜题（右键或 `ESC` 取消） |
 | 滚轮 / 双指滑动 / 悬停 `W` `S` `↑` `↓` | 🐢 慢速上下翻页 |
-| 拖选文字 / 双击底栏文字 | 📋 拖选自动复制 / 👁️ 双击快速隐藏 |
+| 拖选底栏文字 | 保留选区。拖到文字区上、下边缘时，以滚轮平均速度的 1.5 倍滚动，松手即停 |
+| 鼠标停在答案区时按 `Ctrl+C` | 复制选中的文字 |
+| 右键底栏文字 | 「复制」优先复制选中文字，无选区时复制整段。「全选」选中整段并保留当前位置 |
+| 双击底栏文字 | 👁️ 快速隐藏 |
 
 ---
 
@@ -98,9 +101,9 @@ python -m venv .venv
 
 ```text
 PeekMeUp/
-├── main.py                  # 主入口、托盘菜单与异步搜题调度
+├── main.py                  # 主入口、托盘菜单、异步搜题与浮层快捷键接线
 ├── config.py                # 配置模型、多引擎模型表与双语提示词
-├── win32_utils.py           # Win32 置顶、IUIAutomation 任务栏布局、全局热键与输入钩子
+├── win32_utils.py           # Win32 置顶、UI Automation 任务栏布局、快捷键与 Ctrl+C 输入钩子
 ├── launch.vbs               # 静默启动脚本
 ├── build.ps1                # PyInstaller 单文件打包脚本
 ├── requirements.txt         # Python 依赖清单
@@ -110,9 +113,9 @@ PeekMeUp/
 ├── services/
 │   └── solver.py            # AgyCliSolver / CodexCliSolver / OpenAISolver / FixedOutputSolver
 └── ui/
-    ├── taskbar_overlay.py   # 任务栏纯文字浮窗、两行自适应与慢速滚动
+    ├── taskbar_overlay.py   # 任务栏三行自适应浮层、文本选区、复制菜单与边缘滚动
     ├── region_selector.py   # 深灰光标框选截图层
-    └── settings_dialog.py   # 无边框 OpenAI API 配置卡片
+    └── settings_dialog.py   # 设置窗口、OpenAI API 配置与字号和行高实时预览
 ```
 
 ---

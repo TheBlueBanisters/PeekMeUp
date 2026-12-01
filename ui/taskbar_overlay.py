@@ -4,9 +4,10 @@ from io import BytesIO
 from typing import Optional, Tuple
 
 from PIL import Image
-from PyQt5.QtCore import QBuffer, QEasingCurve, QIODevice, QPropertyAnimation, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QBuffer, QEasingCurve, QIODevice, QPoint, QPropertyAnimation, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import (
     QColor,
+    QContextMenuEvent,
     QFont,
     QGuiApplication,
     QMouseEvent,
@@ -17,6 +18,7 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtWidgets import (
     QFrame,
+    QMenu,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -36,22 +38,32 @@ from win32_utils import (
 import ctypes
 
 WM_POINTERWHEEL = 0x024E
+DRAG_SCROLL_SPEED_MULTIPLIER = 1.5
 
 
 class _PassiveTextBrowser(QTextBrowser):
     """
     Read-only transparent text view supporting:
-    - Drag-select text -> auto-copy selected text to clipboard on mouse release.
+    - Drag-select text and copy it explicitly.
     - Double-click anywhere -> hide overlay (same as Space+Q).
     - Precision touchpad & mouse wheel slow scrolling.
     """
 
     double_clicked = pyqtSignal()
+    selection_started = pyqtSignal()
 
-    def __init__(self, on_wheel, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, on_wheel, wheel_scroll_rate, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._on_wheel = on_wheel
-        self._just_double_clicked = False
+        self._wheel_scroll_rate = wheel_scroll_rate
+        self._selection_anchor: Optional[int] = None
+        self._drag_position = QPoint()
+        self._edge_direction = 0
+        self._edge_scroll_fraction = 0.0
+        self._edge_scroll_timer = QTimer(self)
+        self._edge_scroll_timer.setTimerType(Qt.PreciseTimer)
+        self._edge_scroll_timer.setInterval(16)
+        self._edge_scroll_timer.timeout.connect(self._scroll_selection_at_edge)
         self.setReadOnly(True)
         self.setOpenExternalLinks(False)
         self.setFrameShape(QFrame.NoFrame)
@@ -62,9 +74,84 @@ class _PassiveTextBrowser(QTextBrowser):
         self.viewport().setAutoFillBackground(False)
         self.document().setDocumentMargin(0.5)
 
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.LeftButton:
+            super().mousePressEvent(event)
+            return
+        self.selection_started.emit()
+        cursor = self.cursorForPosition(event.pos())
+        self._selection_anchor = (
+            self.textCursor().anchor() if event.modifiers() & Qt.ShiftModifier else cursor.position()
+        )
+        self._extend_selection(event.pos())
+        event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._selection_anchor is not None and event.buttons() & Qt.LeftButton:
+            self._drag_position = event.pos()
+            self._extend_selection(self._drag_position)
+            height = self.viewport().height()
+            edge = min(8, height // 3)
+            direction = -1 if event.y() < edge else 1 if event.y() >= height - edge else 0
+            self._set_edge_scroll_direction(direction)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.LeftButton and self._selection_anchor is not None:
+            self._set_edge_scroll_direction(0)
+            self._extend_selection(event.pos())
+            self._selection_anchor = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def _set_edge_scroll_direction(self, direction: int) -> None:
+        if direction == self._edge_direction:
+            return
+        self._edge_direction = direction
+        self._edge_scroll_fraction = 0.0
+        if direction:
+            self._edge_scroll_timer.start()
+        else:
+            self._edge_scroll_timer.stop()
+
+    def _scroll_selection_at_edge(self) -> None:
+        scroll_bar = self.verticalScrollBar()
+        self._edge_scroll_fraction += (
+            self._wheel_scroll_rate() * DRAG_SCROLL_SPEED_MULTIPLIER * self._edge_scroll_timer.interval()
+        )
+        pixels = int(self._edge_scroll_fraction)
+        self._edge_scroll_fraction -= pixels
+        previous = scroll_bar.value()
+        scroll_bar.setValue(previous + pixels * self._edge_direction)
+        if scroll_bar.value() != previous:
+            self._extend_selection(self._drag_position)
+
+    def hideEvent(self, event) -> None:
+        self._set_edge_scroll_direction(0)
+        self._selection_anchor = None
+        super().hideEvent(event)
+
+    def _extend_selection(self, position: QPoint) -> None:
+        viewport = self.viewport()
+        position = QPoint(
+            max(0, min(position.x(), viewport.width() - 1)),
+            max(0, min(position.y(), viewport.height() - 1)),
+        )
+        cursor = self.textCursor()
+        cursor.setPosition(min(self._selection_anchor, self.document().characterCount() - 1))
+        cursor.setPosition(self.cursorForPosition(position).position(), QTextCursor.KeepAnchor)
+        scroll_bar = self.verticalScrollBar()
+        scroll_position = scroll_bar.value()
+        self.setTextCursor(cursor)
+        scroll_bar.setValue(scroll_position)
+
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.LeftButton:
-            self._just_double_clicked = True
+            self._set_edge_scroll_direction(0)
+            self._selection_anchor = None
             # Clear any selection so double-click hides cleanly without overwriting clipboard
             cursor = self.textCursor()
             cursor.clearSelection()
@@ -74,25 +161,34 @@ class _PassiveTextBrowser(QTextBrowser):
             return
         super().mouseDoubleClickEvent(event)
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        super().mouseReleaseEvent(event)
-        if event.button() != Qt.LeftButton:
-            return
-        if self._just_double_clicked:
-            self._just_double_clicked = False
-            return
-        selected = self.textCursor().selectedText()
-        if selected:
-            clean_selected = selected.replace("\u2029", "\n").strip()
-            if clean_selected:
-                QGuiApplication.clipboard().setText(clean_selected)
-            self._clear_selection()
-
-    def _clear_selection(self) -> None:
+    def copy_selection(self) -> None:
         cursor = self.textCursor()
         if cursor.hasSelection():
-            cursor.clearSelection()
-            self.setTextCursor(cursor)
+            QGuiApplication.clipboard().setText(
+                cursor.selectedText().replace("\u2029", "\n").replace("\u2028", "\n")
+            )
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        menu = QMenu(self)
+        copy_action = menu.addAction("复制")
+        select_all_action = menu.addAction("全选")
+        has_text = not self.document().isEmpty()
+        copy_action.setEnabled(has_text)
+        select_all_action.setEnabled(has_text)
+        chosen = menu.exec_(event.globalPos())
+        if chosen is copy_action:
+            if self.textCursor().hasSelection():
+                self.copy_selection()
+            else:
+                QGuiApplication.clipboard().setText(self.toPlainText())
+        elif chosen is select_all_action:
+            self.selection_started.emit()
+            scroll_bar = self.verticalScrollBar()
+            scroll_position = scroll_bar.value()
+            self.selectAll()
+            scroll_bar.setValue(scroll_position)
+        menu.deleteLater()
+        event.accept()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         # Support both precision touchpad pixelDelta and standard angleDelta
@@ -253,6 +349,7 @@ def compute_three_line_metrics(taskbar_height: int) -> Tuple[int, int]:
 
 
 class TaskbarOverlay(QWidget):
+    selection_changed = pyqtSignal(bool)
     """
     Ultra-minimal transparent text overlay pinned directly on top of the Windows taskbar.
     Adaptively detects existing taskbar icons and shifts right / shrinks to fit empty space.
@@ -263,6 +360,7 @@ class TaskbarOverlay(QWidget):
 
     def __init__(self, config: AppConfig, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self.setObjectName("taskbarOverlay")
         self._config = config
         self._target_scroll: float = 0.0
         self._is_dark_taskbar: bool = True
@@ -289,6 +387,7 @@ class TaskbarOverlay(QWidget):
             self._text_view.verticalScrollBar(), b"value", self
         )
         self._scroll_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._text_view.selection_started.connect(self._scroll_anim.stop)
 
         # Keep pinned above the Windows taskbar
         self._pin_timer = QTimer(self)
@@ -324,9 +423,14 @@ class TaskbarOverlay(QWidget):
         outer.setContentsMargins(4, 0, 4, 0)
         outer.setSpacing(0)
 
-        self._text_view = _PassiveTextBrowser(self.scroll_by_wheel_delta, self)
+        self._text_view = _PassiveTextBrowser(self.scroll_by_wheel_delta, self._wheel_scroll_rate, self)
         self._text_view.double_clicked.connect(self.hide_requested.emit)
+        self._text_view.copyAvailable.connect(self.selection_changed.emit)
         outer.addWidget(self._text_view)
+
+    def copy_selection(self) -> None:
+        if self.isVisible():
+            self._text_view.copy_selection()
 
     def _apply_compact_block_format(self) -> None:
         cursor = self._text_view.textCursor()
@@ -388,7 +492,7 @@ class TaskbarOverlay(QWidget):
 
         self.setStyleSheet(
             f"""
-            QWidget {{
+            QWidget#taskbarOverlay {{
                 background-color: rgba(0, 0, 0, 1);
             }}
             QTextBrowser {{
@@ -453,6 +557,12 @@ class TaskbarOverlay(QWidget):
         else:
             event.ignore()
 
+    def _wheel_scroll_duration(self) -> int:
+        return max(30, int(self._config.smooth_scroll_ms))
+
+    def _wheel_scroll_rate(self) -> float:
+        return max(2, self._effective_scroll_px) / self._wheel_scroll_duration()
+
     def scroll_by_wheel_delta(self, delta: int) -> None:
         """
         Very slow, smooth scrolling driven by:
@@ -493,7 +603,7 @@ class TaskbarOverlay(QWidget):
         target_int = int(round(self._target_scroll))
 
         self._scroll_anim.stop()
-        self._scroll_anim.setDuration(max(30, int(self._config.smooth_scroll_ms)))
+        self._scroll_anim.setDuration(self._wheel_scroll_duration())
         self._scroll_anim.setStartValue(sb.value())
         self._scroll_anim.setEndValue(target_int)
         self._scroll_anim.start()

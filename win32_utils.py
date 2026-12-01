@@ -47,6 +47,7 @@ VK_CONTROL = 0x11
 VK_MENU = 0x12  # Alt
 VK_UP = 0x26
 VK_DOWN = 0x28
+VK_C = 0x43
 VK_W = 0x57
 VK_S = 0x53
 LLKHF_INJECTED = 0x00000010
@@ -790,12 +791,14 @@ class SpaceChordWatcher(QThread):
 
     chord_triggered = pyqtSignal(int)  # emits hotkey_id
     scroll_key_pressed = pyqtSignal(int)  # +120 up, -120 down
+    copy_key_pressed = pyqtSignal()
 
     def __init__(self, hold_threshold_sec: float = 0.14, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self._hold_threshold = hold_threshold_sec
         self._vk_to_id: dict[int, int] = {}
         self._hover_active: bool = False
+        self._copy_available = False
         self._overlay_rect: Optional[TaskbarRect] = None
         self._thread_id: int = 0
         self._hook: Optional[int] = None
@@ -803,6 +806,9 @@ class SpaceChordWatcher(QThread):
 
     def set_bindings(self, vk_to_id: dict[int, int]) -> None:
         self._vk_to_id = dict(vk_to_id)
+
+    def set_copy_available(self, available: bool) -> None:
+        self._copy_available = available
 
     def set_hover_scroll_target(self, active: bool, rect: Optional[TaskbarRect] = None) -> None:
         self._hover_active = active
@@ -833,7 +839,7 @@ class SpaceChordWatcher(QThread):
         def _low_level_kbd_proc(nCode: int, wParam: int, lParam: int) -> int:
             nonlocal space_down, space_down_time, space_used_as_chord
 
-            if nCode >= 0 and (self._vk_to_id or self._hover_active):
+            if nCode >= 0 and (self._vk_to_id or self._hover_active or VK_C in suppressed_vks):
                 info = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
                 # Ignore our own injected Space taps
                 if info.flags & LLKHF_INJECTED:
@@ -842,6 +848,19 @@ class SpaceChordWatcher(QThread):
                 vk = int(info.vkCode)
                 is_down = wParam in (WM_KEYDOWN, WM_SYSKEYDOWN)
                 is_up = wParam in (WM_KEYUP, WM_SYSKEYUP)
+
+                if vk == VK_C:
+                    if vk in suppressed_vks:
+                        if is_up:
+                            suppressed_vks.discard(vk)
+                        return 1
+                    if is_down and self._copy_available and _is_cursor_over_overlay():
+                        ctrl_down = user32.GetAsyncKeyState(VK_CONTROL) & 0x8000
+                        alt_down = user32.GetAsyncKeyState(VK_MENU) & 0x8000
+                        if ctrl_down and not alt_down:
+                            suppressed_vks.add(vk)
+                            self.copy_key_pressed.emit()
+                            return 1
 
                 if vk == VK_SPACE and self._vk_to_id:
                     if is_down:
