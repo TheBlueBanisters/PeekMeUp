@@ -14,6 +14,7 @@ def _app_dir() -> Path:
 
 
 CONFIG_FILE = _app_dir() / "config.json"
+PROMPT_FILE = _app_dir() / "prompt.txt"
 
 # Supported CLI model catalogs & reasoning effort tiers
 AGY_MODELS: Dict[str, Dict[str, object]] = {
@@ -28,6 +29,14 @@ AGY_MODELS: Dict[str, Dict[str, object]] = {
     "Hydrogen": {
         "prefix": "gemini-4-hydrogen",
         "efforts": ["low", "medium", "high", "xhigh"],
+    },
+    "Claude Sonnet 5.5": {
+        "prefix": "claude-sonnet-5-5",
+        "efforts": ["low", "medium", "high"],
+    },
+    "Claude Opus 5.5": {
+        "prefix": "claude-opus-5-5",
+        "efforts": ["low", "medium", "high"],
     },
 }
 
@@ -56,18 +65,50 @@ EFFORT_LABELS: Dict[str, str] = {
 }
 
 DEFAULT_SYSTEM_PROMPT = (
-    "你是一个精准、高效的双语搜题助手。请仔细阅读图片中的全部题目内容（含题干、选项、图表与公式），按以下规则直接输出答案：\n"
-    "1. 多题处理：如果图片中包含多道题目，请务必按原题号（如 1. / 2. / Q1 / Q2，无题号则自编 1. 2.）逐题清晰分开作答，不要遗漏或混淆。\n"
-    "2. 自动判断题型并控制篇幅：\n"
-    "   - 选择题 / 判断题：极简作答，直接给出最终选项或对/错判断，并用 1 句话点明核心依据，不要冗长。\n"
-    "   - 大题（简答、计算、证明、论述、综合、编程等）：有条理地分点罗列（如 (1) ... (2) ... (3) ...），给出核心结论、关键公式或步骤与最终结果。\n"
-    "3. 中英双语：先输出【中文】完整作答，再输出【英文】完整作答，严格使用【中文】和【英文】分隔，两版核心结论一致。\n"
-    "4. 紧凑排版（极其重要，适配窄底栏阅读）：仅输出纯文本，禁用任何 Markdown 符号（**、#、```、链接等）；多道题时每道题独占一行、每题结束务必换行；单道题内部的答案与解析写在同一行内，不要多余换行，也不要输出空行或客套话。"
+    "你是一个严格按试卷评分标准作答的考试助手。请直接阅读图片中的全部题目，只输出可以直接抄写到试卷上的正式答案内容，务必极简干练：\n\n"
+    "1. 严禁冗余解释、前置定义表与一题多解：\n"
+    "   - 只输出考试得分点本身，严禁输出任何辅助理解的说明、题干复述、背景介绍、思路分析、客套话或“值得注意的是/总结如下”等教学口吻文字。\n"
+    "   - 每道题只给出唯一一种最标准、最简洁的解法，严禁给出“解法一/解法二”、“或等价写成...”等多版备选答案。\n"
+    "   - 严禁在答案前单列“谓词定义 / 常量说明 / 符号表”等前置长段落；逻辑谓词直接使用见名知意的完整英文词（如 DoctoralResearcher(x)），不要使用生僻缩写，也无需另附定义表。\n\n"
+    "2. 严格沿用试卷原题号，多题边界清晰：\n"
+    "   - 必须严格按试卷原本的题号与子问编号（如 1(a) 下的 1. ~ 13.、1(b)、2(a)）一一对应作答，禁止自造 C1a / C14 等额外编号或双重编号。\n"
+    "   - 不同大题之间用 -------- 隔开，确保界限分明、不遗漏。\n\n"
+    "3. 按题型直出可抄写答案：\n"
+    "   - 选择题 / 判断题：直接写最终选项或对/错，最多附 1 句极简核心依据（不超过 20 字）。\n"
+    "   - 计算 / 逻辑归结 / 证明 / 简答 / 编程等大题：直接分条写出得分步骤（每步独立成行），只保留必要公式、子句、公理、关键推导与最终结论，删去一切过渡废话。\n\n"
+    "4. 中英双语（英文在前，中文在后）：\n"
+    "   - 先输出【英文】正式答案，再空一行输出【中文】正式答案，严格用【英文】和【中文】分隔，两版结构与结论一致。\n\n"
+    "5. 纯文本与标准 Unicode 符号：\n"
+    "   - 所有逻辑、数学与集合符号直接使用标准 Unicode（如 ¬、∨、∧、→、↔、∀、∃、⊑、≡、⊓、⊔、⊥、⊤、⊨、∈、⊆、≤、≥、≠、±、×、√、∫、∑、∞）；空子句/矛盾统一用 ⊥ 表示，不要用 □；\n"
+    "   - 仅输出纯文本，严禁使用 LaTeX 代码（$...$、\\frac、\\sqsubseteq 等）或 Markdown 符号（**、#、```、链接等）。"
 )
+
+
+def ensure_prompt_file(path: Path = PROMPT_FILE) -> Path:
+    """Create prompt.txt next to the app if it does not exist yet."""
+    if not path.exists():
+        path.write_text(DEFAULT_SYSTEM_PROMPT + "\n", encoding="utf-8")
+    return path
+
+
+def load_system_prompt(
+    fallback: str = DEFAULT_SYSTEM_PROMPT, path: Path = PROMPT_FILE
+) -> str:
+    """Load the live prompt template from prompt.txt (hot-reloaded on every search)."""
+    try:
+        ensure_prompt_file(path)
+        text = path.read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    except Exception:
+        pass
+    return fallback or DEFAULT_SYSTEM_PROMPT
 
 
 @dataclass
 class AppConfig:
+    config_version: int = 4
+
     # Space-chord hotkeys (hold Space briefly + Q / W / E / R / T)
     hotkey_toggle: str = "Space+Q"
     hotkey_fullscreen: str = "Space+W"
@@ -136,7 +177,22 @@ class AppConfig:
             data = json.loads(path.read_text(encoding="utf-8"))
             valid_fields = {f for f in cls.__dataclass_fields__}
             filtered = {k: v for k, v in data.items() if k in valid_fields}
-            return cls(**filtered)
+            # Migrate legacy v1 config files (old Alt+W/E/D hotkeys & old prompt) while preserving API key
+            ver = int(data.get("config_version", 1))
+            if ver < 2:
+                migrated = cls(
+                    openai_api_key=str(data.get("openai_api_key", "")),
+                    openai_base_url=str(data.get("openai_base_url", "https://api.openai.com/v1")),
+                    openai_model=str(data.get("openai_model", "gpt-4o-mini")),
+                )
+                migrated.save(path)
+                return migrated
+            cfg = cls(**filtered)
+            if ver < 4:
+                cfg.config_version = 4
+                cfg.system_prompt = DEFAULT_SYSTEM_PROMPT
+                cfg.save(path)
+            return cfg
         except Exception:
             return cls()
 

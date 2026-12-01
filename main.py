@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -8,7 +9,7 @@ from PyQt5.QtCore import QObject, QRect, Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt5.QtWidgets import QAction, QActionGroup, QApplication, QMenu, QSystemTrayIcon
 
-from config import AGY_MODELS, CODEX_MODELS, EFFORT_LABELS, AppConfig
+from config import AGY_MODELS, CODEX_MODELS, EFFORT_LABELS, AppConfig, ensure_prompt_file
 from services.solver import SolverResult, create_solver
 from ui.region_selector import (
     RegionSelector,
@@ -22,6 +23,7 @@ from win32_utils import (
     SingleInstanceGuard,
     SpaceChordWatcher,
     TaskbarWheelWatcher,
+    attach_hidden_console,
     is_space_chord,
     parse_space_chord,
 )
@@ -178,6 +180,7 @@ class PeekMeUpApp(QObject):
         super().__init__()
         self._app = app
         self._config = AppConfig.load()
+        ensure_prompt_file()
         self._selector: Optional[RegionSelector] = None
         self._workers: list[SolverWorker] = []
         self._request_seq: int = 0
@@ -285,6 +288,10 @@ class PeekMeUpApp(QObject):
                 sub.addAction(act)
                 self._codex_actions[(model_name, effort)] = act
 
+        act_prompt_cfg = QAction("编辑提示词模板...", self)
+        act_prompt_cfg.triggered.connect(self.open_prompt_file)
+        menu.addAction(act_prompt_cfg)
+
         act_openai_cfg = QAction("通用设置...", self)
         act_openai_cfg.triggered.connect(self.open_openai_settings)
         menu.addAction(act_openai_cfg)
@@ -379,15 +386,15 @@ class PeekMeUpApp(QObject):
 
     def _show_welcome_overlay(self) -> None:
         welcome = (
-            f"【就绪 · {self._config.backend_summary()}】按住空格配合 Q 显示/隐藏、W 全屏搜题、E 框选搜题；悬停此处支持触控板双指滑动、鼠标滚轮以及 W/S/↑/↓ 慢速翻滚。\n"
-            f"【中文】\n"
-            f"1. 答案：B. Stack（栈） 依据：栈严格遵循后进先出（LIFO）原则，最后入栈的元素最先弹出，而队列遵循先进先出（FIFO）。\n"
-            f"2. 答案：对 依据：二分查找每次将搜索区间折半，前提条件是目标序列必须有序，时间复杂度为 O(log n)。\n"
-            f"3. 答案：C 依据：在关系型数据库中，主键（Primary Key）同时具备唯一性与非空约束，用于唯一标识表中的每一行记录。\n"
+            f"【就绪 · {self._config.backend_summary()}】按住空格配合 Q 显隐、W 全屏、E 框选、R 自定义位置、T 复位；悬停此处支持触控板双指滑动、鼠标滚轮以及 W/S/↑/↓ 慢速翻滚。\n"
             f"【英文】\n"
             f"1. Answer: B. Stack. Reason: A stack strictly follows LIFO (Last In, First Out), whereas a queue follows FIFO.\n"
             f"2. Answer: True. Reason: Binary search halves the search range at each step, requiring a sorted array for O(log n) time.\n"
-            f"3. Answer: C. Reason: A primary key enforces both uniqueness and NOT NULL constraints to uniquely identify every row."
+            f"3. Answer: C. Reason: A primary key enforces both uniqueness and NOT NULL constraints to uniquely identify every row.\n"
+            f"【中文】\n"
+            f"1. 答案：B. Stack（栈） 依据：栈严格遵循后进先出（LIFO）原则，最后入栈的元素最先弹出，而队列遵循先进先出（FIFO）。\n"
+            f"2. 答案：对 依据：二分查找每次将搜索区间折半，前提条件是目标序列必须有序，时间复杂度为 O(log n)。\n"
+            f"3. 答案：C 依据：在关系型数据库中，主键（Primary Key）同时具备唯一性与非空约束，用于唯一标识表中的每一行记录。"
         )
         self._overlay.show_result(welcome)
         self._wheel_watcher.set_taskbar_rect(
@@ -452,7 +459,7 @@ class PeekMeUpApp(QObject):
         self._selector = selector
         selector.region_selected.connect(self._on_region_selected)
         selector.cancelled.connect(self._on_region_cancelled)
-        selector.showFullScreen()
+        selector.show()
         selector.activateWindow()
         selector.raise_()
 
@@ -479,7 +486,7 @@ class PeekMeUpApp(QObject):
         self._selector = selector
         selector.rect_selected.connect(self._on_custom_position_selected)
         selector.cancelled.connect(self._on_region_cancelled)
-        selector.showFullScreen()
+        selector.show()
         selector.activateWindow()
         selector.raise_()
 
@@ -537,6 +544,13 @@ class PeekMeUpApp(QObject):
             True, self._overlay.get_overlay_physical_rect()
         )
 
+    def open_prompt_file(self) -> None:
+        path = ensure_prompt_file()
+        try:
+            os.startfile(str(path))
+        except Exception:
+            pass
+
     def open_openai_settings(self) -> None:
         dlg = OpenAIApiDialog(self._config)
         dlg.preview_changed.connect(self._on_config_preview)
@@ -579,6 +593,7 @@ def main() -> int:
     guard = SingleInstanceGuard()
     if guard.already_running:
         return 0
+    attach_hidden_console()
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     controller = PeekMeUpApp(app)

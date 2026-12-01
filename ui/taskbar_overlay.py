@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import html
+import re
 from io import BytesIO
 from typing import Optional, Tuple
 
@@ -38,6 +40,30 @@ from win32_utils import (
 import ctypes
 
 WM_POINTERWHEEL = 0x024E
+
+# Math & logic Unicode symbols that look tiny/cramped in Microsoft YaHei UI fallback;
+# rendering just these glyphs in Cambria Math gives crisp textbook proportions with zero line shift.
+_MATH_SYMBOL_RE = re.compile(
+    r"([¬∨∧→←↔⇒⇐⇔∀∃⊑⊒≡⊓⊔⊥⊤⊨∈∉⊂⊆⊃⊇∪∩∅≤≥≠≈±×÷·√∫∬∮∑∏∞∂∇∠⊥∥△∴∵□ΔΣ])"
+)
+
+
+def _text_to_crisp_symbol_html(text: str) -> str:
+    """Escape plain text to HTML and render math/logic symbols in Cambria Math without altering line height."""
+    if not text:
+        return ""
+    lines_html: list[str] = []
+    for raw_line in text.splitlines():
+        if not raw_line:
+            lines_html.append("<p>&nbsp;</p>")
+            continue
+        escaped = html.escape(raw_line)
+        styled = _MATH_SYMBOL_RE.sub(
+            r'<span style="font-family: \'Cambria Math\', \'Segoe UI Symbol\';">\1</span>',
+            escaped,
+        )
+        lines_html.append(f"<p>{styled}</p>")
+    return "".join(lines_html)
 DRAG_SCROLL_SPEED_MULTIPLIER = 1.5
 
 
@@ -444,7 +470,7 @@ class TaskbarOverlay(QWidget):
         self._text_view.setTextCursor(cursor)
 
     def _set_compact_text(self, text: str) -> None:
-        self._text_view.setPlainText(text)
+        self._text_view.setHtml(_text_to_crisp_symbol_html(text))
         self._apply_compact_block_format()
 
     def apply_config(self, config: AppConfig) -> None:

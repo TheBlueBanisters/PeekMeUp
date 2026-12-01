@@ -116,6 +116,34 @@ user32.PostThreadMessageW.restype = wintypes.BOOL
 kernel32.GetCurrentThreadId.argtypes = []
 kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
+kernel32.AllocConsole.argtypes = []
+kernel32.AllocConsole.restype = wintypes.BOOL
+kernel32.GetConsoleWindow.argtypes = []
+kernel32.GetConsoleWindow.restype = wintypes.HWND
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.ShowWindow.restype = wintypes.BOOL
+
+SW_HIDE = 0
+
+
+def attach_hidden_console() -> bool:
+    """
+    Ensure this GUI process owns a permanently hidden console window.
+    Any child or grandchild CLI process (e.g. agy.exe -> language_server) will inherit
+    this hidden console instead of spawning a flashing visible conhost.exe black box.
+    """
+    hwnd = kernel32.GetConsoleWindow()
+    if not hwnd:
+        if not kernel32.AllocConsole():
+            return False
+        hwnd = kernel32.GetConsoleWindow()
+    if hwnd:
+        user32.ShowWindow(hwnd, SW_HIDE)
+        style = _get_window_long(hwnd, GWL_EXSTYLE)
+        _set_window_long(hwnd, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW)
+        return True
+    return False
+
 kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
 kernel32.CreateMutexW.restype = wintypes.HANDLE
 kernel32.GetLastError.argtypes = []

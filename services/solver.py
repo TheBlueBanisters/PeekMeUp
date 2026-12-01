@@ -15,7 +15,7 @@ from typing import Optional
 
 import httpx
 
-from config import AppConfig
+from config import AppConfig, load_system_prompt
 
 FIXED_API_OUTPUT = (
     "【中文】参考答案：C（当前为固定占位输出）。解析：先确定题干约束范围，化简原式并检验边界条件，排除干扰项 A、B、D，故唯一答案为 C。"
@@ -25,47 +25,31 @@ FIXED_API_OUTPUT = (
 
 def _clean_plain_text(text: str) -> str:
     """
-    Strip markdown clutter and format for thin taskbar reading:
-    - Each language section (【中文】/【英文】) starts on a new line.
-    - When multiple questions exist, each question gets its own line (每题结束一换).
-    - Within a single question, answer + explanation stay compact on one line.
+    Preserve structured exam-style line breaks, indentation, dividers, and Unicode
+    logic/math symbols, while stripping stray Markdown symbols and local file links.
     """
-    # Convert markdown links [label](url) -> label
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-    # Remove bold/italic/code/heading markers
-    text = text.replace("**", "").replace("__", "").replace("`", "")
-
-    # Ensure inline 【中文】/【英文】 markers always start a new line
-    text = re.sub(r"\s*(【中文】|【英文】)\s*", r"\n\1\n", text)
-    # Ensure inline question numbers (e.g. " 2. " / " 第2题" / " Q2.") split onto new lines
-    text = re.sub(
-        r"(?<=[。！？；\.\!\?\;])\s+(?=(?:第\s*\d+\s*题|Q\d+[\.:\s]|题\s*\d+|\d+[\.、\)）]\s*))",
-        "\n",
-        text,
-    )
-
-    raw_lines = [re.sub(r"^#+\s*", "", line).strip() for line in text.splitlines() if line.strip()]
-    if not raw_lines:
-        return ""
-
-    break_pattern = re.compile(
-        r"^(【中文】|【英文】|第\s*\d+\s*题|Q\d+[\.:\s]|题\s*\d+|\d+[\.、\)）]\s*)"
-    )
-    merged: list[str] = []
-    for line in raw_lines:
-        if not merged or break_pattern.match(line):
-            merged.append(line)
-        else:
-            merged[-1] = f"{merged[-1]} {line}"
-    return "\n".join(merged).strip()
+    text = text.replace("**", "").replace("__", "").replace("`", "").replace("□", "⊥")
+    text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
 def _hidden_subprocess_kwargs() -> dict:
-    """Ensure child CLI processes never flash a black console window on Windows."""
+    """
+    Ensure child & grandchild CLI processes never flash a black console window on Windows.
+    If our parent process owns a hidden console (via attach_hidden_console), let child CLIs
+    inherit it instead of using CREATE_NO_WINDOW (so grandchildren don't spawn visible conhost).
+    """
+    import ctypes
+
+    has_hidden_console = bool(ctypes.windll.kernel32.GetConsoleWindow())
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
-        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
     }
+    if not has_hidden_console:
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if hasattr(subprocess, "STARTUPINFO"):
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -185,8 +169,9 @@ class AgyCliSolver(BaseSolver):
                 f.write(image_bytes)
                 tmp_img = f.name
 
+            sys_prompt = load_system_prompt(self._config.system_prompt)
             prompt = (
-                f"{self._config.system_prompt}\n\n"
+                f"{sys_prompt}\n\n"
                 f"请使用文件读取工具查看本地截图文件：{tmp_img} ，识别其中题目并严格按上述规则作答。"
             )
             cmd = [
@@ -301,7 +286,7 @@ class CodexCliSolver(BaseSolver):
                 "--skip-git-repo-check",
                 "-o",
                 tmp_out,
-                self._config.system_prompt,
+                load_system_prompt(self._config.system_prompt),
             ]
             proc = subprocess.run(
                 cmd,
@@ -390,7 +375,7 @@ class OpenAISolver(BaseSolver):
         payload = {
             "model": self._config.openai_model or "gpt-4o-mini",
             "messages": [
-                {"role": "system", "content": self._config.system_prompt},
+                {"role": "system", "content": load_system_prompt(self._config.system_prompt)},
                 {
                     "role": "user",
                     "content": [
