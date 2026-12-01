@@ -434,8 +434,14 @@ class PeekMeUpApp(QObject):
     def _do_fullscreen_capture(self) -> None:
         pixmap = capture_primary_screen()
         if pixmap.isNull():
-            self._overlay.show_result("全屏截图失败，请重试。", is_error=True)
-            self._wheel_watcher.set_active(True)
+            if self._was_visible_before_capture:
+                self._overlay.show_result("全屏截图失败，请重试。", is_error=True)
+                self._wheel_watcher.set_active(True)
+                self._space_watcher.set_hover_scroll_target(
+                    True, self._overlay.get_overlay_physical_rect()
+                )
+            else:
+                self._overlay.set_result_text("全屏截图失败，请重试。", is_error=True)
             return
         png_bytes = pixmap_to_png_bytes(pixmap)
         self._start_solve(png_bytes, "全屏搜题")
@@ -512,13 +518,17 @@ class PeekMeUpApp(QObject):
     def _start_solve(self, image_bytes: bytes, mode_label: str) -> None:
         self._request_seq += 1
         seq = self._request_seq
-        self._overlay.show_loading(
-            f"正在调用 {self._config.backend_summary()} 进行{mode_label}..."
-        )
-        self._wheel_watcher.set_active(True)
-        self._space_watcher.set_hover_scroll_target(
-            True, self._overlay.get_overlay_physical_rect()
-        )
+        loading_text = f"正在调用 {self._config.backend_summary()} 进行{mode_label}..."
+        if self._was_visible_before_capture:
+            self._overlay.show_loading(loading_text)
+            self._wheel_watcher.set_active(True)
+            self._space_watcher.set_hover_scroll_target(
+                True, self._overlay.get_overlay_physical_rect()
+            )
+        else:
+            # Stay completely hidden when user triggered search while hidden;
+            # stage the loading text silently so Space+Q reveals current status/result.
+            self._overlay.set_result_text(loading_text)
 
         worker = SolverWorker(seq, self._config, image_bytes, mode_label, self)
         self._workers.append(worker)
