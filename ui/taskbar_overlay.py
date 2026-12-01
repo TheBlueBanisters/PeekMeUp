@@ -41,15 +41,16 @@ import ctypes
 
 WM_POINTERWHEEL = 0x024E
 
-# Math & logic Unicode symbols that look tiny/cramped in Microsoft YaHei UI fallback;
-# rendering just these glyphs in Cambria Math gives crisp textbook proportions with zero line shift.
+# Math & logic Unicode symbols that Microsoft YaHei UI lacks natively (causing fallback to Cambria Math
+# whose 4x-tall ascent/descent overflows selection highlights across lines). Segoe UI Symbol natively
+# covers all of these glyphs with nearly identical line metrics to Microsoft YaHei UI.
 _MATH_SYMBOL_RE = re.compile(
-    r"([¬∨∧→←↔⇒⇐⇔∀∃⊑⊒≡⊓⊔⊥⊤⊨∈∉⊂⊆⊃⊇∪∩∅≤≥≠≈±×÷·√∫∬∮∑∏∞∂∇∠⊥∥△∴∵□ΔΣ])"
+    r"([¬∨∧→←↔⇒⇐⇔∀∃⊑⊒≡⊓⊔⊥⊤⊨∈∉⊂⊆⊃⊇∪∩∅≤≥≠≈±×÷·√∫∬∮∑∏∞∂∇∠∥△∴∵□ΔΣ])"
 )
 
 
 def _text_to_crisp_symbol_html(text: str) -> str:
-    """Escape plain text to HTML and render math/logic symbols in Cambria Math without altering line height."""
+    """Escape plain text to HTML and render math/logic symbols in Segoe UI Symbol with normal line metrics."""
     if not text:
         return ""
     lines_html: list[str] = []
@@ -59,7 +60,7 @@ def _text_to_crisp_symbol_html(text: str) -> str:
             continue
         escaped = html.escape(raw_line)
         styled = _MATH_SYMBOL_RE.sub(
-            r'<span style="font-family: \'Cambria Math\', \'Segoe UI Symbol\';">\1</span>',
+            r'<span style="font-family: \'Segoe UI Symbol\', \'Lucida Sans Unicode\';">\1</span>',
             escaped,
         )
         lines_html.append(f"<p>{styled}</p>")
